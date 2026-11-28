@@ -4,7 +4,7 @@ import pandas as pd
 import requests
 import time
 
-BASE_URL = "https://api.bybit.com"
+BASE_URL = "https://api.bytick.com"
 
 st.set_page_config(
     page_title="Top Hunter",
