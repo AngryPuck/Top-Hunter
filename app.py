@@ -1,49 +1,39 @@
 
-import time
-import requests
 import streamlit as st
 import pandas as pd
 import numpy as np
+import requests
+from datetime import datetime
 
-# ============================================================
-# TOP HUNTER 2.4 - COPY TRADING OPTIMIZER
-# Data source: OKX public market data
-# ============================================================
+st.set_page_config(page_title="Top Hunter 2.5", layout="wide")
 
-st.set_page_config(
-    page_title="Top Hunter 2.4",
-    page_icon="🎯",
-    layout="wide"
-)
+# =========================
+# SETTINGS
+# =========================
 
 BASE_URL = "https://openapi.okx.com"
 BAR = "15m"
 CANDLE_LIMIT = 300
 MAX_HOLD_BARS = 96
+
 TARGET_PCT = 2.0
 STOP_LIMITS = [0.75, 1.0, 1.25, 1.5]
 
+DEFAULT_MARKETS = 40
+HISTORY_MATCHES = 50
 
-# ============================================================
-# API FUNCTIONS
-# ============================================================
+# =========================
+# OKX DATA
+# =========================
 
 def get_json(path, params=None):
     url = BASE_URL + path
-
-    response = requests.get(
-        url,
-        params=params,
-        timeout=15
-    )
-
+    response = requests.get(url, params=params, timeout=20)
     response.raise_for_status()
     result = response.json()
 
-    if result.get("code") != "0":
-        raise ValueError(
-            result.get("msg", "OKX API error")
-        )
+    if str(result.get("code")) != "0":
+        raise Exception(result.get("msg", "OKX API error"))
 
     return result.get("data", [])
 
@@ -60,11 +50,7 @@ def get_markets():
         {"instType": "SWAP"}
     )
 
-    ticker_map = {
-        item["instId"]: item
-        for item in tickers
-    }
-
+    ticker_map = {x["instId"]: x for x in tickers}
     markets = []
 
     for item in instruments:
@@ -85,35 +71,28 @@ def get_markets():
             continue
 
         try:
-            volume = float(
-                ticker.get("volCcy24h", 0)
-            )
-
             price = float(ticker.get("last", 0))
+            volume = float(ticker.get("volCcy24h", 0))
 
-            if price <= 0:
+            if price <= 0 or volume <= 0:
                 continue
 
             markets.append({
                 "symbol": symbol,
-                "volume": volume,
-                "price": price
+                "price": price,
+                "volume": volume
             })
 
         except (ValueError, TypeError):
             continue
 
-    markets.sort(
-        key=lambda x: x["volume"],
-        reverse=True
-    )
-
+    markets.sort(key=lambda x: x["volume"], reverse=True)
     return markets
 
 
 @st.cache_data(ttl=60)
 def get_candles(symbol):
-    candles = get_json(
+    rows = get_json(
         "/api/v5/market/candles",
         {
             "instId": symbol,
@@ -122,81 +101,59 @@ def get_candles(symbol):
         }
     )
 
-    if not candles:
+    if not rows:
         return pd.DataFrame()
 
     df = pd.DataFrame(
-        candles,
+        rows,
         columns=[
-            "timestamp",
-            "open",
-            "high",
-            "low",
-            "close",
-            "volume",
-            "volume_currency",
-            "volume_quote",
-            "confirm"
+            "timestamp", "open", "high", "low",
+            "close", "volume", "volCcy",
+            "volCcyQuote", "confirm"
         ]
     )
 
-    for column in [
-        "open", "high", "low",
-        "close", "volume"
-    ]:
-        df[column] = pd.to_numeric(
-            df[column],
-            errors="coerce"
-        )
+    for col in ["open", "high", "low", "close", "volume"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
     df["timestamp"] = pd.to_numeric(
-        df["timestamp"],
-        errors="coerce"
+        df["timestamp"], errors="coerce"
     )
 
-    df = df[df["confirm"] == "1"].copy()
+    # Only use completed candles.
+    df = df[df["confirm"].astype(str) == "1"].copy()
 
-    df = df.dropna(
-        subset=["open", "high", "low", "close"]
-    )
-
-    df = df.sort_values("timestamp")
-    df = df.reset_index(drop=True)
+    df = df.dropna(subset=["close", "high", "low", "open"])
+    df = df.sort_values("timestamp").reset_index(drop=True)
 
     return df
 
 
-# ============================================================
+# =========================
 # INDICATORS
-# ============================================================
+# =========================
 
 def add_indicators(df):
     data = df.copy()
 
     data["ema9"] = data["close"].ewm(
-        span=9,
-        adjust=False
+        span=9, adjust=False
     ).mean()
 
     data["ema21"] = data["close"].ewm(
-        span=21,
-        adjust=False
+        span=21, adjust=False
     ).mean()
 
-    change = data["close"].diff()
+    delta = data["close"].diff()
 
-    gains = change.clip(lower=0)
-    losses = -change.clip(upper=0)
+    gains = delta.clip(lower=0)
+    losses = -delta.clip(upper=0)
 
     avg_gain = gains.rolling(14).mean()
     avg_loss = losses.rolling(14).mean()
 
     rs = avg_gain / avg_loss.replace(0, np.nan)
-
-    data["rsi"] = 100 - (
-        100 / (1 + rs)
-    )
-
+    data["rsi"] = 100 - (100 / (1 + rs))
     data["rsi"] = data["rsi"].fillna(50)
 
     data["change_15m"] = (
@@ -204,58 +161,44 @@ def add_indicators(df):
     )
 
     data["previous_high"] = (
-        data["high"]
-        .shift(1)
-        .rolling(20)
-        .max()
+        data["high"].shift(1).rolling(20).max()
     )
 
-    data["previous_volume"] = (
-        data["volume"]
-        .shift(1)
-        .rolling(20)
-        .mean()
+    data["average_volume"] = (
+        data["volume"].shift(1).rolling(20).mean()
     )
 
     data["volume_ratio"] = (
         data["volume"] /
-        data["previous_volume"].replace(0, np.nan)
-    )
-
-    data["volume_ratio"] = (
-        data["volume_ratio"].fillna(0)
+        data["average_volume"].replace(0, np.nan)
     )
 
     data["resistance_gap"] = (
         (data["previous_high"] - data["close"])
-        / data["previous_high"]
-        * 100
+        / data["previous_high"] * 100
     )
 
     data["ema9_distance"] = (
         (data["close"] - data["ema9"])
-        / data["ema9"]
-        * 100
+        / data["ema9"] * 100
     )
 
-    return data.replace(
-        [np.inf, -np.inf],
-        np.nan
-    )
+    return data.replace([np.inf, -np.inf], np.nan)
 
 
-# ============================================================
-# EARLY SHORT DETECTION
-# ============================================================
+# =========================
+# EARLY SHORT CONDITIONS
+# =========================
 
 def is_early_signal(row):
     values = [
-        row["ema9"],
-        row["ema21"],
-        row["rsi"],
-        row["resistance_gap"],
-        row["ema9_distance"],
-        row["change_15m"]
+        row.get("ema9"),
+        row.get("ema21"),
+        row.get("close"),
+        row.get("rsi"),
+        row.get("resistance_gap"),
+        row.get("ema9_distance"),
+        row.get("change_15m")
     ]
 
     if any(pd.isna(x) for x in values):
@@ -271,11 +214,291 @@ def is_early_signal(row):
     )
 
 
-# ============================================================
-# SCORING
-# ============================================================
+# =========================
+# HISTORICAL TRADE TEST
+# =========================
 
-def calculate_scores(row):
+def test_trade(signal, stop_pct):
+    data = signal["data"]
+    entry_index = signal["entry_index"]
+    entry_price = signal["entry_price"]
+
+    stop_price = entry_price * (1 + stop_pct / 100)
+    target_price = entry_price * (1 - TARGET_PCT / 100)
+
+    max_adverse = 0
+    max_favourable = 0
+
+    outcome = "TIMEOUT"
+    duration = MAX_HOLD_BARS * 15
+
+    end_index = min(
+        entry_index + MAX_HOLD_BARS,
+        len(data)
+    )
+
+    for j in range(entry_index, end_index):
+        candle = data.iloc[j]
+
+        adverse = (
+            (candle["high"] - entry_price)
+            / entry_price * 100
+        )
+
+        favourable = (
+            (entry_price - candle["low"])
+            / entry_price * 100
+        )
+
+        max_adverse = max(max_adverse, adverse)
+        max_favourable = max(max_favourable, favourable)
+
+        stop_hit = candle["high"] >= stop_price
+        target_hit = candle["low"] <= target_price
+
+        # Conservative rule: stop first if both are touched.
+        if stop_hit:
+            outcome = "STOP"
+            duration = (j - entry_index + 1) * 15
+            break
+
+        if target_hit:
+            outcome = "TARGET"
+            duration = (j - entry_index + 1) * 15
+            break
+
+    return {
+        "outcome": outcome,
+        "max_adverse": max_adverse,
+        "max_favourable": max_favourable,
+        "duration": duration
+    }
+
+
+# =========================
+# HISTORICAL SIGNALS
+# =========================
+
+def find_historical_signals(symbol, df):
+    data = add_indicators(df)
+    signals = []
+
+    if len(data) <= MAX_HOLD_BARS + 25:
+        return signals
+
+    for i in range(25, len(data) - MAX_HOLD_BARS):
+        row = data.iloc[i]
+
+        if not is_early_signal(row):
+            continue
+
+        entry_index = i + 1
+        entry_price = float(data.iloc[entry_index]["open"])
+
+        if entry_price <= 0:
+            continue
+
+        signal = {
+            "symbol": symbol,
+            "entry_index": entry_index,
+            "entry_price": entry_price,
+            "rsi": float(row["rsi"]),
+            "volume_ratio": float(row["volume_ratio"]),
+            "resistance_gap": float(row["resistance_gap"]),
+            "change_15m": float(row["change_15m"]),
+            "data": data
+        }
+
+        signals.append(signal)
+
+    return signals
+
+
+# =========================
+# HISTORICAL QUALITY MATCHING
+# =========================
+
+def signal_distance(live, historical):
+    """
+    Compare the live setup with historical setups.
+    Lower distance means a closer match.
+    """
+
+    rsi_distance = abs(
+        live["RSI"] - historical["rsi"]
+    ) / 12
+
+    live_volume = max(live["Volume Ratio"], 0.05)
+    historical_volume = max(
+        historical["volume_ratio"], 0.05
+    )
+
+    volume_distance = abs(
+        np.log(live_volume / historical_volume)
+    )
+
+    resistance_distance = abs(
+        live["Resistance Gap %"]
+        - historical["resistance_gap"]
+    ) / 1.5
+
+    momentum_distance = abs(
+        live["15m Change %"]
+        - historical["change_15m"]
+    ) / 1.0
+
+    return (
+        rsi_distance * 0.25
+        + volume_distance * 0.25
+        + resistance_distance * 0.30
+        + momentum_distance * 0.20
+    )
+
+
+def build_historical_results(signals):
+    results = []
+
+    for signal in signals:
+        trade = test_trade(signal, 1.0)
+
+        results.append({
+            "symbol": signal["symbol"],
+            "rsi": signal["rsi"],
+            "volume_ratio": signal["volume_ratio"],
+            "resistance_gap": signal["resistance_gap"],
+            "change_15m": signal["change_15m"],
+            "outcome": trade["outcome"],
+            "max_adverse": trade["max_adverse"],
+            "max_favourable": trade["max_favourable"],
+            "duration": trade["duration"]
+        })
+
+    return results
+
+
+def historical_match(live, history):
+    if not history:
+        return {
+            "match_rate": 0,
+            "match_count": 0,
+            "quality_score": 0,
+            "average_adverse": 0,
+            "average_duration": 0,
+            "rating": "UNRATED"
+        }
+
+    matches = []
+
+    for item in history:
+        distance = signal_distance(live, item)
+        matches.append((distance, item))
+
+    matches.sort(key=lambda x: x[0])
+    matches = matches[:HISTORY_MATCHES]
+
+    if not matches:
+        return {
+            "match_rate": 0,
+            "match_count": 0,
+            "quality_score": 0,
+            "average_adverse": 0,
+            "average_duration": 0,
+            "rating": "UNRATED"
+        }
+
+    # Closer historical setups receive more weight.
+    weights = []
+    wins = []
+    adverse = []
+    durations = []
+
+    for distance, item in matches:
+        weight = np.exp(-distance)
+
+        weights.append(weight)
+        wins.append(
+            1 if item["outcome"] == "TARGET" else 0
+        )
+        adverse.append(item["max_adverse"])
+        durations.append(item["duration"])
+
+    weights = np.array(weights)
+    wins = np.array(wins)
+
+    local_rate = (
+        np.sum(weights * wins) / np.sum(weights)
+    ) * 100
+
+    # Require a reasonable sample before trusting the match.
+    reliability = min(1.0, len(matches) / 40)
+
+    # Shrink small samples toward the overall 28% baseline.
+    adjusted_rate = (
+        local_rate * reliability
+        + 28.0 * (1 - reliability)
+    )
+
+    average_adverse = float(
+        np.average(adverse, weights=weights)
+    )
+
+    average_duration = float(
+        np.average(durations, weights=weights)
+    )
+
+    # Quality score rewards historical success and penalizes
+    # setups associated with larger adverse movement.
+    quality_score = (
+        adjusted_rate
+        - max(0, average_adverse - 1.0) * 5
+    )
+
+    if len(matches) >= 20 and adjusted_rate >= 35:
+        rating = "A"
+    elif len(matches) >= 15 and adjusted_rate >= 28:
+        rating = "B"
+    else:
+        rating = "C"
+
+    return {
+        "match_rate": round(adjusted_rate, 1),
+        "match_count": len(matches),
+        "quality_score": round(quality_score, 1),
+        "average_adverse": round(average_adverse, 2),
+        "average_duration": round(average_duration),
+        "rating": rating
+    }
+
+
+# =========================
+# LIVE MARKET ANALYSIS
+# =========================
+
+def analyze_market(symbol, df):
+    data = add_indicators(df)
+
+    if len(data) < 30:
+        return None
+
+    row = data.iloc[-1]
+
+    required = [
+        "rsi", "volume_ratio", "resistance_gap",
+        "ema9_distance", "change_15m"
+    ]
+
+    if any(pd.isna(row[x]) for x in required):
+        return None
+
+    if row["ema9"] < row["ema21"] and row["close"] < row["ema21"]:
+        if is_early_signal(row):
+            setup = "EARLY SHORT"
+        else:
+            setup = "DEVELOPING"
+    elif row["close"] < row["ema21"]:
+        setup = "LATE"
+    else:
+        setup = "WATCH"
 
     trend_score = 0
 
@@ -286,675 +509,293 @@ def calculate_scores(row):
         trend_score += 20
 
     rsi_score = max(
-        0,
-        25 - abs(row["rsi"] - 48) * 0.8
+        0, 25 - abs(row["rsi"] - 48) * 0.8
     )
 
     volume_score = min(
-        15,
-        row["volume_ratio"] * 5
+        15, max(0, row["volume_ratio"] * 5)
     )
 
-    entry_score = min(
-        100,
-        round(
-            trend_score
-            + rsi_score
-            + volume_score
-        )
+    entry_score = round(
+        min(100, trend_score + rsi_score + volume_score)
     )
-
-    resistance_score = max(
-        0,
-        min(
-            20,
-            round(
-                20 - abs(
-                    row["resistance_gap"] - 1.5
-                ) * 5
-            )
-        )
-    )
-
-    copy_score = min(
-        100,
-        round(
-            entry_score * 0.85
-            + resistance_score
-        )
-    )
-
-    # Technical safety screening score.
-    # This is a heuristic, not a probability.
-
-    ema_penalty = min(
-        35,
-        abs(row["ema9_distance"]) * 15
-    )
-
-    rsi_penalty = min(
-        30,
-        abs(row["rsi"] - 50) * 1.2
-    )
-
-    momentum_penalty = min(
-        20,
-        abs(row["change_15m"]) * 8
-    )
-
-    copy_safety_score = max(
-        0,
-        min(
-            100,
-            round(
-                100
-                - ema_penalty
-                - rsi_penalty
-                - momentum_penalty
-            )
-        )
-    )
-
-    # Combined ranking.
-
-    copy_quality_score = round(
-        copy_score * 0.65
-        + copy_safety_score * 0.35
-    )
-
-    if copy_quality_score >= 80:
-        rating = "A"
-
-    elif copy_quality_score >= 65:
-        rating = "B"
-
-    else:
-        rating = "C"
-
-    return {
-        "entry_score": entry_score,
-        "resistance_score": resistance_score,
-        "copy_score": copy_score,
-        "copy_safety_score": copy_safety_score,
-        "copy_quality_score": copy_quality_score,
-        "rating": rating
-    }
-
-
-# ============================================================
-# LIVE MARKET ANALYSIS
-# ============================================================
-
-def analyze_market(symbol, df):
-
-    if len(df) < 50:
-        return None
-
-    data = add_indicators(df)
-    row = data.iloc[-1]
-
-    scores = calculate_scores(row)
-
-    if is_early_signal(row):
-        setup = "EARLY SHORT"
-
-    elif (
-        row["ema9"] < row["ema21"]
-        and row["close"] < row["ema21"]
-    ):
-        setup = "DEVELOPING"
-
-    elif row["close"] < row["ema21"]:
-        setup = "LATE"
-
-    else:
-        setup = "WATCH"
 
     return {
         "Pair": symbol,
-        "Price": round(row["close"], 8),
-        "RSI": round(row["rsi"], 1),
-        "Volume Ratio": round(row["volume_ratio"], 2),
-        "15m Change %": round(row["change_15m"], 2),
-        "Entry Score": scores["entry_score"],
-        "Resistance Score": scores["resistance_score"],
-        "Copy Score": scores["copy_score"],
-        "Copy Safety": scores["copy_safety_score"],
-        "Copy Quality": scores["copy_quality_score"],
-        "Rating": scores["rating"],
-        "Setup": setup,
-        "Resistance Gap %": round(row["resistance_gap"], 2),
-        "EMA9 Distance %": round(row["ema9_distance"], 2)
+        "Price": float(row["close"]),
+        "RSI": round(float(row["rsi"]), 1),
+        "Volume Ratio": round(float(row["volume_ratio"]), 2),
+        "15m Change %": round(float(row["change_15m"]), 2),
+        "Entry Score": entry_score,
+        "Resistance Gap %": round(float(row["resistance_gap"]), 2),
+        "EMA9 Distance %": round(float(row["ema9_distance"]), 2),
+        "Setup": setup
     }
 
 
-# ============================================================
-# HISTORICAL SIGNAL COLLECTION
-# ============================================================
+# =========================
+# BACKTEST SUMMARY
+# =========================
 
-def find_historical_signals(symbol, df):
+def summarize_backtest(signals, stop_pct):
+    outcomes = []
+    for signal in signals:
+        outcomes.append(test_trade(signal, stop_pct))
 
-    data = add_indicators(df)
+    if not outcomes:
+        return None
 
-    signals = []
-
-    for i in range(
-        25,
-        len(data) - MAX_HOLD_BARS
-    ):
-
-        row = data.iloc[i]
-
-        if not is_early_signal(row):
-            continue
-
-        entry_index = i + 1
-
-        entry_price = float(
-            data.iloc[entry_index]["open"]
-        )
-
-        if entry_price <= 0:
-            continue
-
-        signals.append({
-            "symbol": symbol,
-            "entry_index": entry_index,
-            "entry_price": entry_price,
-            "data": data
-        })
-
-    return signals
-
-
-# ============================================================
-# BACKTEST
-# ============================================================
-
-def test_trade(signal, stop_pct):
-
-    data = signal["data"]
-
-    entry_index = signal["entry_index"]
-    entry = signal["entry_price"]
-
-    stop_price = entry * (
-        1 + stop_pct / 100
+    targets = sum(
+        x["outcome"] == "TARGET" for x in outcomes
     )
 
-    target_price = entry * (
-        1 - TARGET_PCT / 100
+    stops = sum(
+        x["outcome"] == "STOP" for x in outcomes
     )
 
-    end_index = min(
-        entry_index + MAX_HOLD_BARS,
-        len(data)
+    timeouts = sum(
+        x["outcome"] == "TIMEOUT" for x in outcomes
     )
-
-    max_adverse = 0
-    max_favourable = 0
-
-    outcome = "TIMEOUT"
-    duration = MAX_HOLD_BARS * 15
-
-    for j in range(
-        entry_index,
-        end_index
-    ):
-
-        candle = data.iloc[j]
-
-        high = float(candle["high"])
-        low = float(candle["low"])
-
-        adverse = (
-            (high - entry) / entry * 100
-        )
-
-        favourable = (
-            (entry - low) / entry * 100
-        )
-
-        max_adverse = max(
-            max_adverse,
-            adverse
-        )
-
-        max_favourable = max(
-            max_favourable,
-            favourable
-        )
-
-        duration = (
-            j - entry_index + 1
-        ) * 15
-
-        hit_stop = high >= stop_price
-        hit_target = low <= target_price
-
-        # Conservative rule:
-        # If both are touched in one candle,
-        # count the stop first.
-
-        if hit_stop:
-            outcome = "STOP"
-
-            break
-
-        if hit_target:
-            outcome = "TARGET"
-
-            break
 
     return {
-        "Outcome": outcome,
-        "Adverse": max_adverse,
-        "Favourable": max_favourable,
-        "Duration": duration
+        "Stop %": stop_pct,
+        "Signals": len(outcomes),
+        "Targets": targets,
+        "Stops": stops,
+        "Timeouts": timeouts,
+        "Target Rate %": round(
+            targets / len(outcomes) * 100, 1
+        ),
+        "Avg Adverse %": round(
+            np.mean([x["max_adverse"] for x in outcomes]), 2
+        ),
+        "Avg Favourable %": round(
+            np.mean([x["max_favourable"] for x in outcomes]), 2
+        ),
+        "Avg Duration (min)": round(
+            np.mean([x["duration"] for x in outcomes])
+        )
     }
 
 
-def run_backtest(signals):
+# =========================
+# USER INTERFACE
+# =========================
 
-    results = []
-
-    for stop_pct in STOP_LIMITS:
-
-        for signal in signals:
-
-            trade = test_trade(
-                signal,
-                stop_pct
-            )
-
-            results.append({
-                "Stop": stop_pct,
-                **trade
-            })
-
-    return pd.DataFrame(results)
-
-
-def summarize_backtest(results):
-
-    summaries = []
-
-    for stop_pct in STOP_LIMITS:
-
-        group = results[
-            results["Stop"] == stop_pct
-        ]
-
-        tested = len(group)
-
-        if tested == 0:
-            continue
-
-        targets = (
-            group["Outcome"] == "TARGET"
-        ).sum()
-
-        stops = (
-            group["Outcome"] == "STOP"
-        ).sum()
-
-        timeouts = (
-            group["Outcome"] == "TIMEOUT"
-        ).sum()
-
-        summaries.append({
-            "Stop Loss %": stop_pct,
-            "Signals Tested": tested,
-            "Targets": int(targets),
-            "Stops": int(stops),
-            "Timeouts": int(timeouts),
-            "Target Rate %": round(
-                targets / tested * 100,
-                1
-            ),
-            "Average Adverse %": round(
-                group["Adverse"].mean(),
-                2
-            ),
-            "Average Favourable %": round(
-                group["Favourable"].mean(),
-                2
-            ),
-            "Average Duration (min)": round(
-                group["Duration"].mean(),
-                0
-            )
-        })
-
-    return pd.DataFrame(summaries)
-
-
-# ============================================================
-# STREAMLIT INTERFACE
-# ============================================================
-
-st.title("🎯 Top Hunter 2.4")
-
+st.title("Top Hunter 2.5")
 st.caption(
-    "OKX USDT perpetual scanner | "
-    "Early short detection | Copy trading optimizer"
+    "OKX USDT perpetual scanner | Historical quality ranking"
 )
 
 st.info(
-    "Copy-trading benchmark: 1.0% stop, "
-    "2.0% target, maximum 24-hour hold. "
-    "These are research settings, not trading instructions."
+    "Historical matching is a ranking aid, not a prediction "
+    "or guarantee. Backtests exclude trading fees, slippage "
+    "and funding costs."
 )
 
 market_count = st.slider(
     "Markets to scan",
     min_value=20,
     max_value=100,
-    value=40,
-    step=10
+    value=DEFAULT_MARKETS,
+    step=5
 )
 
-run_scan = st.button(
-    "RUN TOP HUNTER",
-    type="primary"
-)
-
-if run_scan:
-
+if st.button("RUN TOP HUNTER", type="primary"):
     st.cache_data.clear()
 
     live_results = []
     all_signals = []
-    market_errors = []
+    errors = []
 
     progress = st.progress(0)
     status = st.empty()
 
     try:
         markets = get_markets()
+        markets = markets[:market_count]
 
-    except Exception as error:
-        st.error(
-            f"Unable to retrieve OKX markets: {error}"
-        )
-        st.stop()
+        if not markets:
+            st.error("No eligible USDT markets returned.")
+            st.stop()
 
-    markets = markets[:market_count]
+        for index, market in enumerate(markets):
+            symbol = market["symbol"]
 
-    if not markets:
-        st.error("No eligible USDT markets returned.")
-        st.stop()
+            status.write(
+                f"Scanning {symbol} ({index + 1}/{len(markets)})"
+            )
 
-    total = len(markets)
+            try:
+                candles = get_candles(symbol)
 
-    for number, market in enumerate(markets):
+                if candles.empty:
+                    continue
 
-        symbol = market["symbol"]
+                live = analyze_market(symbol, candles)
 
-        status.text(
-            f"Scanning {symbol} "
-            f"({number + 1}/{total})"
-        )
-
-        try:
-            df = get_candles(symbol)
-
-            if len(df) >= 120:
-
-                analysis = analyze_market(
-                    symbol,
-                    df
-                )
-
-                if analysis:
-                    live_results.append(analysis)
+                if live:
+                    live_results.append(live)
 
                 signals = find_historical_signals(
-                    symbol,
-                    df
+                    symbol, candles
                 )
 
                 all_signals.extend(signals)
 
-        except Exception as error:
-            market_errors.append(
-                f"{symbol}: {error}"
+            except Exception as error:
+                errors.append(f"{symbol}: {error}")
+
+            progress.progress(
+                (index + 1) / len(markets)
             )
 
-        progress.progress(
-            (number + 1) / total
-        )
+        status.write("Building historical quality rankings...")
 
-        time.sleep(0.08)
+        history = build_historical_results(all_signals)
 
-    status.text("Scan complete.")
+        for live in live_results:
+            if live["Setup"] == "EARLY SHORT":
+                match = historical_match(live, history)
+            else:
+                match = {
+                    "match_rate": 0,
+                    "match_count": 0,
+                    "quality_score": 0,
+                    "average_adverse": 0,
+                    "average_duration": 0,
+                    "rating": "—"
+                }
 
-    if live_results:
+            live["Historical Match %"] = match["match_rate"]
+            live["Matched Trades"] = match["match_count"]
+            live["Historical Quality"] = match["quality_score"]
+            live["Matched Avg Adverse %"] = match["average_adverse"]
+            live["Matched Avg Duration"] = match["average_duration"]
+            live["Rating"] = match["rating"]
 
-        live_df = pd.DataFrame(
-            live_results
-        )
+        st.session_state["live_results"] = live_results
+        st.session_state["historical_signals"] = all_signals
+        st.session_state["historical_results"] = history
+        st.session_state["scan_errors"] = errors
 
-        live_df = live_df.sort_values(
-            "Copy Quality",
-            ascending=False
-        )
+        status.success("Scan completed.")
 
-        st.session_state["live_results"] = live_df
-
-    else:
-        st.warning(
-            "No market results returned. "
-            "Check the market data connection."
-        )
-
-    st.session_state["signals"] = all_signals
-
-    st.session_state["market_errors"] = market_errors
-
-    st.session_state["scan_complete"] = True
+    except Exception as error:
+        st.error(f"Scanner error: {error}")
 
 
-# ============================================================
-# LIVE RESULTS
-# ============================================================
+# =========================
+# DISPLAY RESULTS
+# =========================
 
-if st.session_state.get("scan_complete"):
+if "live_results" in st.session_state:
+    results = st.session_state["live_results"]
+    signals = st.session_state["historical_signals"]
+    history = st.session_state["historical_results"]
 
-    live_df = st.session_state.get(
-        "live_results",
-        pd.DataFrame()
-    )
+    df_results = pd.DataFrame(results)
 
-    signals = st.session_state.get(
-        "signals",
-        []
-    )
+    early = df_results[
+        df_results["Setup"] == "EARLY SHORT"
+    ] if not df_results.empty else pd.DataFrame()
 
-    if not live_df.empty:
+    shortlist = early[
+        early["Rating"].isin(["A", "B"])
+    ].copy() if not early.empty else pd.DataFrame()
 
-        st.subheader("Live Market Results")
-
-        st.metric(
-            "Markets analyzed",
-            len(live_df)
-        )
-
-        early = live_df[
-            live_df["Setup"] == "EARLY SHORT"
-        ]
-
-        developing = live_df[
-            live_df["Setup"] == "DEVELOPING"
-        ]
-
-        late = live_df[
-            live_df["Setup"] == "LATE"
-        ]
-
-        col1, col2, col3 = st.columns(3)
-
-        col1.metric(
-            "Early Shorts",
-            len(early)
-        )
-
-        col2.metric(
-            "Developing",
-            len(developing)
-        )
-
-        col3.metric(
-            "Late",
-            len(late)
-        )
-
-        st.subheader("Copy Trading Shortlist")
-
-        shortlist = live_df[
-            live_df["Setup"] == "EARLY SHORT"
-        ].copy()
-
-        shortlist = shortlist[
-            shortlist["Rating"].isin(["A", "B"])
-        ]
-
+    if not shortlist.empty:
         shortlist = shortlist.sort_values(
-            "Copy Quality",
+            ["Historical Quality", "Historical Match %"],
             ascending=False
         )
 
-        if shortlist.empty:
-            st.info(
-                "No A/B-rated early shorts currently qualify."
-            )
-        else:
-            st.dataframe(
-                shortlist,
-                use_container_width=True,
-                hide_index=True
-            )
+    st.subheader("Live Market Results")
 
-        st.subheader("All Market Results")
+    col1, col2, col3, col4 = st.columns(4)
 
-        st.dataframe(
-            live_df,
-            use_container_width=True,
-            hide_index=True
+    col1.metric("Markets Analyzed", len(df_results))
+    col2.metric("Early Shorts", len(early))
+    col3.metric("Copy Shortlist", len(shortlist))
+    col4.metric("Historical Signals", len(signals))
+
+    st.subheader("Historical Copy Trading Shortlist")
+
+    if shortlist.empty:
+        st.warning(
+            "No candidates currently meet the historical "
+            "quality requirements."
         )
-
-        csv = live_df.to_csv(
-            index=False
-        ).encode("utf-8")
-
-        st.download_button(
-            "Download market results CSV",
-            csv,
-            "top_hunter_results.csv",
-            "text/csv"
-        )
-
-    # ========================================================
-    # HISTORICAL BACKTEST RESULTS
-    # ========================================================
-
-    st.divider()
-
-    st.subheader("Historical Copy Trading Backtest")
-
-    st.write(
-        f"Historical signals found: **{len(signals):,}**"
-    )
-
-    if signals:
-
-        with st.spinner(
-            "Testing all four stop-loss settings..."
-        ):
-
-            results = run_backtest(signals)
-
-            summary = summarize_backtest(results)
-
-        st.dataframe(
-            summary,
-            use_container_width=True,
-            hide_index=True
-        )
-
-        st.caption(
-            "All four stop settings use the same historical "
-            "signal set. Entry is the next candle open. "
-            "A stop is counted first if stop and target "
-            "are touched in the same candle. "
-            "Signals may overlap. Results exclude fees, "
-            "slippage and funding."
-        )
-
-        st.subheader("Provisional Copy Trading Benchmark")
-
-        benchmark = summary[
-            summary["Stop Loss %"] == 1.0
+    else:
+        columns = [
+            "Pair", "Price", "Rating",
+            "Historical Quality", "Historical Match %",
+            "Matched Trades", "Matched Avg Adverse %",
+            "Matched Avg Duration", "RSI",
+            "Volume Ratio", "Resistance Gap %",
+            "15m Change %"
         ]
 
-        if not benchmark.empty:
-
-            row = benchmark.iloc[0]
-
-            col1, col2, col3 = st.columns(3)
-
-            col1.metric(
-                "Target rate",
-                f'{row["Target Rate %"]}%'
-            )
-
-            col2.metric(
-                "Average adverse",
-                f'{row["Average Adverse %"]}%'
-            )
-
-            col3.metric(
-                "Average duration",
-                f'{int(row["Average Duration (min)"])} min'
-            )
-
-        st.download_button(
-            "Download backtest results CSV",
-            results.to_csv(index=False).encode("utf-8"),
-            "top_hunter_backtest.csv",
-            "text/csv"
+        st.dataframe(
+            shortlist[columns],
+            use_container_width=True,
+            hide_index=True
         )
 
-    else:
+    st.subheader("All Early Short Candidates")
 
-        st.warning(
-            "No complete historical signals were found "
-            "in the available candle history."
+    if not early.empty:
+        st.dataframe(
+            early.sort_values(
+                "Historical Quality", ascending=False
+            ),
+            use_container_width=True,
+            hide_index=True
         )
 
-    errors = st.session_state.get(
-        "market_errors",
-        []
+    st.subheader("All Market Results")
+
+    if not df_results.empty:
+        st.dataframe(
+            df_results,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    st.download_button(
+        "Download Market Results CSV",
+        df_results.to_csv(index=False),
+        file_name="top_hunter_market_results.csv",
+        mime="text/csv"
     )
+
+    st.subheader("Historical Backtest")
+
+    backtest_rows = []
+
+    for stop in STOP_LIMITS:
+        summary = summarize_backtest(signals, stop)
+
+        if summary:
+            backtest_rows.append(summary)
+
+    if backtest_rows:
+        st.dataframe(
+            pd.DataFrame(backtest_rows),
+            use_container_width=True,
+            hide_index=True
+        )
+
+    st.caption(
+        "Historical matching uses the 1.0% stop and 2.0% target. "
+        "The A/B/C rating requires a minimum number of similar "
+        "historical setups. Historical results are not guaranteed "
+        "to repeat."
+    )
+
+    errors = st.session_state.get("scan_errors", [])
 
     if errors:
-
-        with st.expander(
-            f"Market data issues ({len(errors)})"
-        ):
-            for error in errors[:30]:
+        with st.expander("API issues"):
+            for error in errors:
                 st.write(error)
-
-else:
-
-    st.info(
-        "Choose the number of markets and press "
-        "'RUN TOP HUNTER' to begin."
-    )
-
-st.divider()
-
-st.caption(
-    "Top Hunter 2.4 | Research and screening tool only. "
-    "It does not place trades or guarantee results."
-)
