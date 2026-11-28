@@ -6,11 +6,11 @@ import pandas as pd
 import streamlit as st
 
 # ============================================================
-# TOP HUNTER 2.7 — BACKTEST RELIABILITY
+# TOP HUNTER 2.8 — COPY TRADING OPTIMIZER
 # ============================================================
 
 st.set_page_config(
-    page_title="Top Hunter 2.7",
+    page_title="Top Hunter 2.8",
     page_icon="🎯",
     layout="wide"
 )
@@ -25,33 +25,38 @@ MAX_CANDLES = RECENT_CANDLES * (HISTORY_PAGES + 1)
 MAX_HOLD_BARS = 96
 TARGET_PCT = 2.0
 STOP_PCT = 1.0
-STOP_LIMITS = [0.75, 1.0, 1.25, 1.5]
-
 HISTORY_MATCHES = 50
 BASELINE_HIT_RATE = 28.0
 TRAINING_SPLIT = 0.70
 
+WATCHLIST = [
+    "MEW-USDT-SWAP",
+    "BLUR-USDT-SWAP",
+    "MOVE-USDT-SWAP",
+    "FLOKI-USDT-SWAP",
+    "RLS-USDT-SWAP",
+    "GALA-USDT-SWAP"
+]
+
 REQUEST_TIMEOUT = 15
 
-st.title("🎯 Top Hunter 2.7")
+st.title("🎯 Top Hunter 2.8")
 st.caption(
-    "OKX USDT perpetual scanner | Early short entries | "
-    "Historical quality ranking and independent validation"
+    "Copy Trading Optimizer | OKX USDT perpetuals | "
+    "15-minute early short detection"
 )
 
 # ============================================================
-# API HELPERS
+# API
 # ============================================================
 
 session = requests.Session()
-session.headers.update({"User-Agent": "TopHunter/2.7"})
+session.headers.update({"User-Agent": "TopHunter/2.8"})
 
 
 def get_json(path, params=None):
-    url = BASE_URL + path
-
     response = session.get(
-        url,
+        BASE_URL + path,
         params=params,
         timeout=REQUEST_TIMEOUT
     )
@@ -60,16 +65,10 @@ def get_json(path, params=None):
     result = response.json()
 
     if result.get("code") != "0":
-        raise ValueError(
-            result.get("msg", "Unknown OKX API error")
-        )
+        raise ValueError(result.get("msg", "OKX API error"))
 
     return result.get("data", [])
 
-
-# ============================================================
-# MARKET LIST
-# ============================================================
 
 @st.cache_data(ttl=180)
 def get_markets():
@@ -84,8 +83,7 @@ def get_markets():
     )
 
     ticker_map = {
-        item["instId"]: item
-        for item in tickers
+        item["instId"]: item for item in tickers
     }
 
     markets = []
@@ -99,9 +97,7 @@ def get_markets():
         if instrument.get("state") != "live":
             continue
 
-        base = symbol.split("-")[0]
-
-        if base in ["BTC", "ETH"]:
+        if symbol.split("-")[0] in ["BTC", "ETH"]:
             continue
 
         ticker = ticker_map.get(symbol)
@@ -133,7 +129,7 @@ def get_markets():
 
 
 # ============================================================
-# CANDLE DOWNLOAD
+# HISTORICAL CANDLES
 # ============================================================
 
 def parse_candles(rows):
@@ -141,11 +137,7 @@ def parse_candles(rows):
 
     for row in rows:
         try:
-            if len(row) < 9:
-                continue
-
-            # Only use completed candles.
-            if str(row[8]) != "1":
+            if len(row) < 9 or str(row[8]) != "1":
                 continue
 
             parsed.append({
@@ -167,7 +159,6 @@ def parse_candles(rows):
 def get_candles(symbol):
     collected = []
 
-    # First retrieve the most recent 300 candles.
     recent = get_json(
         "/api/v5/market/candles",
         {
@@ -182,12 +173,11 @@ def get_candles(symbol):
     if not collected:
         return pd.DataFrame()
 
-    # Retrieve older candles in additional pages.
-    oldest_timestamp = min(
+    oldest = min(
         item["timestamp"] for item in collected
     )
 
-    for page in range(HISTORY_PAGES):
+    for _ in range(HISTORY_PAGES):
         try:
             older = get_json(
                 "/api/v5/market/history-candles",
@@ -195,18 +185,15 @@ def get_candles(symbol):
                     "instId": symbol,
                     "bar": BAR,
                     "limit": str(RECENT_CANDLES),
-                    "after": str(oldest_timestamp)
+                    "after": str(oldest)
                 }
             )
 
             parsed = parse_candles(older)
 
-            if not parsed:
-                break
-
             new_items = [
                 item for item in parsed
-                if item["timestamp"] < oldest_timestamp
+                if item["timestamp"] < oldest
             ]
 
             if not new_items:
@@ -218,12 +205,10 @@ def get_candles(symbol):
                 item["timestamp"] for item in new_items
             )
 
-            if new_oldest >= oldest_timestamp:
+            if new_oldest >= oldest:
                 break
 
-            oldest_timestamp = new_oldest
-
-            # Keep requests comfortably spaced.
+            oldest = new_oldest
             time.sleep(0.10)
 
         except Exception:
@@ -251,13 +236,11 @@ def add_indicators(df):
     data = df.copy()
 
     data["ema9"] = data["close"].ewm(
-        span=9,
-        adjust=False
+        span=9, adjust=False
     ).mean()
 
     data["ema21"] = data["close"].ewm(
-        span=21,
-        adjust=False
+        span=21, adjust=False
     ).mean()
 
     delta = data["close"].diff()
@@ -266,19 +249,18 @@ def add_indicators(df):
     losses = -delta.clip(upper=0)
 
     avg_gain = gains.ewm(
-        alpha=1 / 14,
-        adjust=False
+        alpha=1 / 14, adjust=False
     ).mean()
 
     avg_loss = losses.ewm(
-        alpha=1 / 14,
-        adjust=False
+        alpha=1 / 14, adjust=False
     ).mean()
 
     rs = avg_gain / avg_loss.replace(0, np.nan)
 
-    data["rsi"] = 100 - (100 / (1 + rs))
-    data["rsi"] = data["rsi"].fillna(50)
+    data["rsi"] = (
+        100 - (100 / (1 + rs))
+    ).fillna(50)
 
     data["change_15m"] = (
         data["close"].pct_change() * 100
@@ -317,13 +299,9 @@ def add_indicators(df):
 
 def is_early_signal(row):
     required = [
-        "ema9",
-        "ema21",
-        "rsi",
-        "resistance_gap",
-        "ema9_distance",
-        "change_15m",
-        "volume_ratio"
+        "ema9", "ema21", "rsi",
+        "resistance_gap", "ema9_distance",
+        "change_15m", "volume_ratio"
     ]
 
     if any(pd.isna(row.get(key)) for key in required):
@@ -355,7 +333,7 @@ def get_entry_score(row):
 
     if 0.5 <= row["resistance_gap"] <= 2.5:
         score += 15
-    elif 2.5 < row["resistance_gap"] <= 4:
+    elif row["resistance_gap"] <= 4:
         score += 8
 
     if abs(row["ema9_distance"]) <= 0.75:
@@ -384,7 +362,6 @@ def test_trade(data, signal_index, stop_pct=STOP_PCT):
         len(data)
     )
 
-    # A complete 24-hour test is required.
     if end_index - entry_index < MAX_HOLD_BARS:
         return None
 
@@ -418,12 +395,11 @@ def test_trade(data, signal_index, stop_pct=STOP_PCT):
         max_adverse = max(max_adverse, adverse)
         max_favourable = max(max_favourable, favourable)
 
-        # Conservative assumption:
-        # If stop and target are both touched in one candle,
-        # count the stop first.
+        # Conservative: stop first if both levels are touched.
         if high >= stop_price:
             return {
                 "outcome": "STOP",
+                "gross_return": -stop_pct,
                 "adverse": max_adverse,
                 "favourable": max_favourable,
                 "duration": (index - entry_index + 1) * 15,
@@ -433,28 +409,33 @@ def test_trade(data, signal_index, stop_pct=STOP_PCT):
         if low <= target_price:
             return {
                 "outcome": "TARGET",
+                "gross_return": TARGET_PCT,
                 "adverse": max_adverse,
                 "favourable": max_favourable,
                 "duration": (index - entry_index + 1) * 15,
                 "target_time": (index - entry_index + 1) * 15
             }
 
-    last_close = float(
+    exit_price = float(
         data.iloc[end_index - 1]["close"]
     )
 
+    gross_return = (
+        (entry_price - exit_price) / entry_price
+    ) * 100
+
     return {
         "outcome": "TIMEOUT",
+        "gross_return": gross_return,
         "adverse": max_adverse,
         "favourable": max_favourable,
         "duration": MAX_HOLD_BARS * 15,
-        "target_time": None,
-        "exit_price": last_close
+        "target_time": None
     }
 
 
 # ============================================================
-# HISTORICAL SIGNAL COLLECTION
+# NON-OVERLAPPING TRAINING AND VALIDATION
 # ============================================================
 
 def feature_record(row, symbol):
@@ -468,18 +449,15 @@ def feature_record(row, symbol):
 
 
 def collect_segment_trades(data, symbol, start_index, end_index):
-    """
-    Collect signals whose complete 24-hour trade windows
-    fit inside the requested chronological segment.
-
-    Trades on the same pair cannot overlap.
-    """
-
     trades = []
-    next_allowed_entry = start_index + 1
 
     start = max(25, start_index)
-    end = min(end_index, len(data) - MAX_HOLD_BARS)
+    end = min(
+        end_index,
+        len(data) - MAX_HOLD_BARS
+    )
+
+    next_allowed_entry = start + 1
 
     for index in range(start, end):
         entry_index = index + 1
@@ -492,11 +470,7 @@ def collect_segment_trades(data, symbol, start_index, end_index):
         if not is_early_signal(row):
             continue
 
-        result = test_trade(
-            data,
-            index,
-            STOP_PCT
-        )
+        result = test_trade(data, index, STOP_PCT)
 
         if result is None:
             continue
@@ -506,8 +480,6 @@ def collect_segment_trades(data, symbol, start_index, end_index):
 
         trades.append(record)
 
-        # The next trade must begin after this trade's
-        # maximum 24-hour test window.
         next_allowed_entry = (
             entry_index + MAX_HOLD_BARS
         )
@@ -544,7 +516,7 @@ def signal_distance(current, historical):
     momentum_distance = abs(
         current["change_15m"] -
         historical["change_15m"]
-    ) / 1.0
+    )
 
     return (
         0.25 * rsi_distance
@@ -554,36 +526,30 @@ def signal_distance(current, historical):
     )
 
 
-def historical_match(current, training_history):
-    if not training_history:
+def historical_match(current, history):
+    if not history:
         return None
 
     ranked = []
 
-    for trade in training_history:
+    for trade in history:
         distance = signal_distance(current, trade)
-
         ranked.append((distance, trade))
 
     ranked.sort(key=lambda item: item[0])
 
-    matches = [
-        item[1]
-        for item in ranked[:HISTORY_MATCHES]
-    ]
+    selected = ranked[:HISTORY_MATCHES]
+
+    matches = [item[1] for item in selected]
 
     if not matches:
         return None
 
-    distances = np.array(
-        [item[0] for item in ranked[:len(matches)]],
-        dtype=float
+    weights = np.exp(
+        -np.array([item[0] for item in selected])
     )
 
-    weights = np.exp(-distances)
-    weight_total = weights.sum()
-
-    if weight_total <= 0:
+    if weights.sum() <= 0:
         return None
 
     target_values = np.array([
@@ -612,21 +578,15 @@ def historical_match(current, training_history):
         weights=weights
     ))
 
-    target_matches = [
-        item for item in matches
+    target_indices = [
+        index for index, item in enumerate(matches)
         if item["outcome"] == "TARGET"
     ]
 
-    if target_matches:
-        target_weights = np.array([
-            weights[index]
-            for index, item in enumerate(matches)
-            if item["outcome"] == "TARGET"
-        ])
-
+    if target_indices:
         target_time = float(np.average(
-            [item["target_time"] for item in target_matches],
-            weights=target_weights
+            [matches[index]["target_time"] for index in target_indices],
+            weights=weights[target_indices]
         ))
     else:
         target_time = None
@@ -637,9 +597,7 @@ def historical_match(current, training_history):
     )
 
     if target_time is not None:
-        quality -= (
-            max(0, target_time - 180) / 60
-        ) * 1.5
+        quality -= max(0, target_time - 180) / 60 * 1.5
 
     if (
         len(matches) >= 30
@@ -647,16 +605,30 @@ def historical_match(current, training_history):
         and adverse <= 1.0
     ):
         rating = "A"
-
     elif (
         len(matches) >= 20
         and adjusted_rate >= 28
         and adverse <= 1.5
     ):
         rating = "B"
-
     else:
         rating = "C"
+
+    # Separate copy-trading suitability score.
+    # This is a ranking score, not a probability.
+    speed = (
+        max(0, 1 - target_time / 720)
+        if target_time is not None
+        else 0
+    )
+
+    safety = max(0, 1 - adverse / 2.0)
+
+    suitability = (
+        0.50 * adjusted_rate
+        + 25 * safety
+        + 25 * speed
+    )
 
     return {
         "rating": rating,
@@ -666,28 +638,18 @@ def historical_match(current, training_history):
         "adverse": adverse,
         "duration": duration,
         "target_time": target_time,
-        "quality": quality
+        "quality": quality,
+        "suitability": suitability
     }
 
 
 # ============================================================
-# VALIDATION SUMMARY
+# PERFORMANCE SUMMARIES
 # ============================================================
 
-def summarize_trades(trades):
+def summarize_trades(trades, cost_pct):
     if not trades:
-        return {
-            "trades": 0,
-            "targets": 0,
-            "stops": 0,
-            "timeouts": 0,
-            "target_rate": None,
-            "stop_rate": None,
-            "adverse": None,
-            "favourable": None,
-            "duration": None,
-            "target_time": None
-        }
+        return None
 
     targets = [
         item for item in trades
@@ -710,6 +672,14 @@ def summarize_trades(trades):
         if item["target_time"] is not None
     ]
 
+    gross_returns = [
+        item["gross_return"] for item in trades
+    ]
+
+    net_returns = [
+        value - cost_pct for value in gross_returns
+    ]
+
     total = len(trades)
 
     return {
@@ -719,45 +689,66 @@ def summarize_trades(trades):
         "timeouts": len(timeouts),
         "target_rate": len(targets) / total * 100,
         "stop_rate": len(stops) / total * 100,
-        "adverse": np.mean([
+        "adverse": float(np.mean([
             item["adverse"] for item in trades
-        ]),
-        "favourable": np.mean([
-            item["favourable"] for item in trades
-        ]),
-        "duration": np.mean([
+        ])),
+        "duration": float(np.mean([
             item["duration"] for item in trades
-        ]),
+        ])),
         "target_time": (
-            np.mean(target_times)
+            float(np.mean(target_times))
             if target_times else None
+        ),
+        "gross_average": float(np.mean(gross_returns)),
+        "net_average": float(np.mean(net_returns)),
+        "within_6h": (
+            sum(value <= 360 for value in target_times)
+            / total * 100
+        ),
+        "within_12h": (
+            sum(value <= 720 for value in target_times)
+            / total * 100
+        ),
+        "within_24h": (
+            sum(value <= 1440 for value in target_times)
+            / total * 100
         )
     }
 
 
 # ============================================================
-# USER CONTROLS
+# SIDEBAR
 # ============================================================
 
 st.sidebar.header("Scanner settings")
 
 market_limit = st.sidebar.slider(
     "Markets to scan",
-    min_value=20,
-    max_value=100,
-    value=40,
-    step=10
+    20, 100, 40, 10
 )
 
-st.sidebar.write("**Strategy settings**")
+cost_pct = st.sidebar.number_input(
+    "Estimated round-trip cost (%)",
+    min_value=0.0,
+    max_value=1.0,
+    value=0.10,
+    step=0.01,
+    format="%.2f"
+)
+
+st.sidebar.caption(
+    "Cost is an estimate applied to each completed trade. "
+    "Replace it with your actual BTCC fees and execution costs."
+)
+
+st.sidebar.write("**Strategy**")
 st.sidebar.write("Timeframe: 15 minutes")
 st.sidebar.write("Target: 2.0%")
-st.sidebar.write("Copy-trading stop: 1.0%")
-st.sidebar.write("Maximum holding time: 24 hours")
-st.sidebar.write("History target: up to 1,500 candles")
+st.sidebar.write("Stop: 1.0%")
+st.sidebar.write("Maximum hold: 24 hours")
 
 run_scan = st.button(
-    "🚀 Run Top Hunter 2.7",
+    "🚀 Run Top Hunter 2.8",
     type="primary",
     use_container_width=True
 )
@@ -770,7 +761,7 @@ run_scan = st.button(
 if run_scan:
 
     try:
-        with st.spinner("Loading OKX USDT perpetual markets..."):
+        with st.spinner("Loading OKX markets..."):
             markets = get_markets()
 
         if not markets:
@@ -787,86 +778,62 @@ if run_scan:
         progress = st.progress(0)
         status = st.empty()
 
-        live_candidates = []
+        live_candidates = {}
         training_history = []
         validation_trades = []
-
+        market_data = {}
         total_bars = []
-
         errors = []
 
-        for market_number, market in enumerate(selected_markets):
+        for number, market in enumerate(selected_markets):
             symbol = market["symbol"]
 
             status.write(
-                f"Scanning {symbol} "
-                f"({market_number + 1}/{len(selected_markets)})"
+                f"Scanning {symbol} ({number + 1}/{len(selected_markets)})"
             )
 
             try:
-                raw_data = get_candles(symbol)
+                raw = get_candles(symbol)
 
-                if len(raw_data) < 250:
+                if len(raw) < 250:
                     errors.append(
-                        f"{symbol}: only {len(raw_data)} candles"
+                        f"{symbol}: only {len(raw)} candles"
                     )
                     continue
 
-                data = add_indicators(raw_data)
+                data = add_indicators(raw)
 
                 if len(data) < 250:
                     continue
 
+                market_data[symbol] = data
                 total_bars.append(len(data))
 
-                split_index = int(
+                split = int(
                     len(data) * TRAINING_SPLIT
                 )
 
-                # Earlier 70%: training only.
-                training_trades = collect_segment_trades(
-                    data,
-                    symbol,
-                    25,
-                    split_index
+                training_history.extend(
+                    collect_segment_trades(
+                        data, symbol, 25, split
+                    )
                 )
 
-                training_history.extend(training_trades)
-
-                # Later 30%: independent validation.
-                heldout_trades = collect_segment_trades(
-                    data,
-                    symbol,
-                    split_index,
-                    len(data)
+                validation_trades.extend(
+                    collect_segment_trades(
+                        data, symbol, split, len(data)
+                    )
                 )
 
-                validation_trades.extend(heldout_trades)
-
-                # Current live signal.
                 latest = data.iloc[-1]
 
                 if is_early_signal(latest):
-                    candidate = feature_record(
-                        latest,
-                        symbol
-                    )
-
-                    candidate.update({
+                    live_candidates[symbol] = {
+                        **feature_record(latest, symbol),
                         "price": float(latest["close"]),
                         "entry_score": get_entry_score(latest),
                         "volume_24h": market["volume"]
-                    })
-
-                    match = historical_match(
-                        candidate,
-                        training_history
-                    )
-
-                    # Matching is repeated after all markets
-                    # have been scanned, so this first result
-                    # is deliberately not used.
-                    live_candidates.append(candidate)
+                    }
 
             except Exception as error:
                 errors.append(
@@ -874,14 +841,66 @@ if run_scan:
                 )
 
             progress.progress(
-                (market_number + 1) / len(selected_markets)
+                (number + 1) / len(selected_markets)
             )
 
-        # Recalculate every candidate against the complete
-        # training history from the entire scan.
+        # Include watchlist coins even if outside the
+        # highest-volume market selection.
+        watchlist_data = {}
+
+        for symbol in WATCHLIST:
+            if symbol in market_data:
+                watchlist_data[symbol] = market_data[symbol]
+                continue
+
+            if symbol in live_candidates:
+                continue
+
+            try:
+                raw = get_candles(symbol)
+
+                if len(raw) < 250:
+                    continue
+
+                data = add_indicators(raw)
+                watchlist_data[symbol] = data
+
+                split = int(
+                    len(data) * TRAINING_SPLIT
+                )
+
+                training_history.extend(
+                    collect_segment_trades(
+                        data, symbol, 25, split
+                    )
+                )
+
+                validation_trades.extend(
+                    collect_segment_trades(
+                        data, symbol, split, len(data)
+                    )
+                )
+
+                latest = data.iloc[-1]
+
+                if is_early_signal(latest):
+                    live_candidates[symbol] = {
+                        **feature_record(latest, symbol),
+                        "price": float(latest["close"]),
+                        "entry_score": get_entry_score(latest),
+                        "volume_24h": 0
+                    }
+
+            except Exception as error:
+                errors.append(
+                    f"Watchlist {symbol}: {str(error)[:100]}"
+                )
+
+        # Score all current signals against the complete
+        # training history.
         final_candidates = []
 
-        for candidate in live_candidates:
+        for symbol, candidate in live_candidates.items():
             match = historical_match(
                 candidate,
                 training_history
@@ -891,12 +910,10 @@ if run_scan:
                 continue
 
             candidate.update(match)
-
-            if match["rating"] in ["A", "B"]:
-                final_candidates.append(candidate)
+            final_candidates.append(candidate)
 
         final_candidates.sort(
-            key=lambda item: item["quality"],
+            key=lambda item: item["suitability"],
             reverse=True
         )
 
@@ -904,74 +921,59 @@ if run_scan:
         status.success("Scan complete.")
 
         # ====================================================
-        # HISTORY QUALITY
+        # DATA QUALITY
         # ====================================================
 
         st.subheader("Historical data quality")
 
-        if total_bars:
-            st.write(
-                f"Markets with usable data: {len(total_bars)}"
-            )
+        columns = st.columns(4)
 
-            st.write(
-                f"Average candles per market: "
-                f"{np.mean(total_bars):.0f}"
-            )
+        columns[0].metric(
+            "Markets with data",
+            len(total_bars)
+        )
 
-            st.write(
-                f"Training trades: {len(training_history)}"
-            )
+        columns[1].metric(
+            "Average candles",
+            f"{np.mean(total_bars):.0f}" if total_bars else "N/A"
+        )
 
-            st.write(
-                f"Independent validation trades: "
-                f"{len(validation_trades)}"
-            )
+        columns[2].metric(
+            "Training trades",
+            len(training_history)
+        )
 
-            st.write(
-                f"Training/validation split: "
-                f"{TRAINING_SPLIT:.0%} / "
-                f"{1 - TRAINING_SPLIT:.0%}"
-            )
+        columns[3].metric(
+            "Validation trades",
+            len(validation_trades)
+        )
 
         # ====================================================
-        # LIVE CANDIDATES
+        # COPY TRADING CANDIDATES
         # ====================================================
 
-        st.subheader("Qualified copy-trading candidates")
+        st.subheader("Copy-trading candidates")
 
         if final_candidates:
-            display_rows = []
+            rows = []
 
             for item in final_candidates:
-                target_time = item["target_time"]
-
-                display_rows.append({
+                rows.append({
                     "Pair": item["symbol"],
                     "Rating": item["rating"],
-                    "Price": item["price"],
-                    "Entry Score": item["entry_score"],
-                    "Adjusted Target Rate %": round(
-                        item["adjusted_rate"], 1
-                    ),
-                    "Matched Trades": item["matches"],
-                    "Avg Adverse %": round(
-                        item["adverse"], 2
-                    ),
-                    "Avg Target Time (min)": (
-                        round(target_time)
-                        if target_time is not None
+                    "Suitability": round(item["suitability"], 1),
+                    "Adjusted Target %": round(item["adjusted_rate"], 1),
+                    "Matches": item["matches"],
+                    "Avg Adverse %": round(item["adverse"], 2),
+                    "Target Time (min)": (
+                        round(item["target_time"])
+                        if item["target_time"] is not None
                         else "N/A"
                     ),
-                    "Avg Duration (min)": round(
-                        item["duration"]
-                    ),
-                    "Quality Score": round(
-                        item["quality"], 2
-                    )
+                    "Entry Score": item["entry_score"]
                 })
 
-            candidate_df = pd.DataFrame(display_rows)
+            candidate_df = pd.DataFrame(rows)
 
             st.dataframe(
                 candidate_df,
@@ -979,12 +981,10 @@ if run_scan:
                 hide_index=True
             )
 
-            csv = candidate_df.to_csv(index=False)
-
             st.download_button(
-                "Download qualified candidates CSV",
-                csv,
-                file_name="top_hunter_27_candidates.csv",
+                "Download candidates CSV",
+                candidate_df.to_csv(index=False),
+                file_name="top_hunter_28_candidates.csv",
                 mime="text/csv"
             )
 
@@ -999,29 +999,85 @@ if run_scan:
             )
 
             st.success(
-                f"{len(final_candidates)} qualified candidates: "
-                f"{a_count} A-rated and {b_count} B-rated."
+                f"{len(final_candidates)} current signals: "
+                f"{a_count} A, {b_count} B, "
+                f"{len(final_candidates) - a_count - b_count} C."
             )
 
         else:
             st.warning(
-                "No candidates currently meet the A/B requirements. "
-                "This does not necessarily mean there are no short setups."
+                "No current early-short signals found."
             )
 
         # ====================================================
-        # HELD-OUT VALIDATION
+        # WATCHLIST
         # ====================================================
 
-        st.subheader("Independent validation — 1% stop / 2% target")
+        st.subheader("Your six-coin watchlist")
 
-        validation = summarize_trades(validation_trades)
+        watch_rows = []
 
-        if validation["trades"] > 0:
+        for symbol in WATCHLIST:
+            if symbol in live_candidates:
+                item = live_candidates[symbol]
+
+                watch_rows.append({
+                    "Pair": symbol,
+                    "Current Signal": "Early short",
+                    "Rating": item.get("rating", "Pending"),
+                    "Suitability": round(
+                        item.get("suitability", 0), 1
+                    ),
+                    "Adjusted Target %": round(
+                        item.get("adjusted_rate", 0), 1
+                    ),
+                    "Avg Adverse %": round(
+                        item.get("adverse", 0), 2
+                    )
+                })
+
+            elif symbol in watchlist_data:
+                watch_rows.append({
+                    "Pair": symbol,
+                    "Current Signal": "No early short",
+                    "Rating": "—",
+                    "Suitability": "—",
+                    "Adjusted Target %": "—",
+                    "Avg Adverse %": "—"
+                })
+
+            else:
+                watch_rows.append({
+                    "Pair": symbol,
+                    "Current Signal": "Data unavailable",
+                    "Rating": "—",
+                    "Suitability": "—",
+                    "Adjusted Target %": "—",
+                    "Avg Adverse %": "—"
+                })
+
+        st.dataframe(
+            pd.DataFrame(watch_rows),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        # ====================================================
+        # INDEPENDENT VALIDATION
+        # ====================================================
+
+        st.subheader("Independent validation")
+
+        validation = summarize_trades(
+            validation_trades,
+            cost_pct
+        )
+
+        if validation:
             columns = st.columns(4)
 
             columns[0].metric(
-                "Validation trades",
+                "Trades",
                 validation["trades"]
             )
 
@@ -1048,107 +1104,116 @@ if run_scan:
             )
 
             columns[1].metric(
-                "Average favourable",
-                f"{validation['favourable']:.2f}%"
-            )
-
-            columns[2].metric(
                 "Average duration",
                 f"{validation['duration']:.0f} min"
             )
 
+            columns[2].metric(
+                "Gross average return",
+                f"{validation['gross_average']:+.3f}%"
+            )
+
             columns[3].metric(
-                "Average target time",
-                (
-                    f"{validation['target_time']:.0f} min"
-                    if validation["target_time"] is not None
-                    else "N/A"
-                )
+                "Estimated net average",
+                f"{validation['net_average']:+.3f}%"
             )
 
-            if validation["trades"] < 50:
-                st.warning(
-                    "The validation sample is still small. "
-                    "Treat these results as preliminary."
-                )
+            st.write("**Target speed — percentage of all validation trades**")
 
-            elif validation["trades"] < 100:
-                st.info(
-                    "The validation sample is useful but still "
-                    "needs more trades before strong conclusions."
-                )
-
-            else:
-                st.info(
-                    "A larger independent validation sample is available. "
-                    "Continue monitoring it as more history accumulates."
-                )
-
-        else:
-            st.warning(
-                "No complete non-overlapping validation trades were found. "
-                "More history or more scanned markets may be needed."
-            )
-
-        # ====================================================
-        # TRAINING BACKTEST BY STOP
-        # ====================================================
-
-        st.subheader("Training backtest — stop comparison")
-
-        stop_rows = []
-
-        for stop in STOP_LIMITS:
-            stop_trades = []
-
-            # Re-test the same non-overlapping training signal
-            # locations at each stop size.
-            for historical in training_history:
-                # The stored outcomes are based on 1% stop.
-                # This section reports the 1% benchmark only.
-                if stop == STOP_PCT:
-                    stop_trades.append(historical)
-
-            if stop == STOP_PCT:
-                summary = summarize_trades(stop_trades)
-
-                stop_rows.append({
-                    "Stop %": stop,
-                    "Trades": summary["trades"],
-                    "Targets": summary["targets"],
-                    "Stops": summary["stops"],
-                    "Timeouts": summary["timeouts"],
-                    "Target Rate %": (
-                        round(summary["target_rate"], 1)
-                        if summary["target_rate"] is not None
-                        else None
-                    ),
-                    "Avg Adverse %": (
-                        round(summary["adverse"], 2)
-                        if summary["adverse"] is not None
-                        else None
+            speed_df = pd.DataFrame([
+                {
+                    "Target window": "Within 6 hours",
+                    "Percentage": round(
+                        validation["within_6h"], 1
                     )
-                })
+                },
+                {
+                    "Target window": "Within 12 hours",
+                    "Percentage": round(
+                        validation["within_12h"], 1
+                    )
+                },
+                {
+                    "Target window": "Within 24 hours",
+                    "Percentage": round(
+                        validation["within_24h"], 1
+                    )
+                }
+            ])
 
-        if stop_rows:
             st.dataframe(
-                pd.DataFrame(stop_rows),
+                speed_df,
                 use_container_width=True,
                 hide_index=True
             )
 
-        st.caption(
-            "The historical adjusted target rate is a similarity-weighted "
-            "historical result, not a guaranteed probability. "
-            "Validation trades are separate from training trades. "
-            "The backtest assumes stop-first execution when both stop "
-            "and target are touched in the same candle. Fees, slippage "
-            "and funding are not included."
-        )
+            if validation["trades"] < 50:
+                st.warning(
+                    "Small validation sample. Results are preliminary."
+                )
+            elif validation["trades"] < 100:
+                st.info(
+                    "Validation sample is useful but needs more trades."
+                )
+            else:
+                st.info(
+                    "A meaningful independent validation sample is available. "
+                    "Continue monitoring it as more data accumulates."
+                )
+
+        else:
+            st.warning(
+                "No complete independent validation trades were found."
+            )
 
         # ====================================================
-        # ERRORS
+        # TRAINING SUMMARY
         # ====================================================
+
+        st.subheader("Training results")
+
+        training = summarize_trades(
+            training_history,
+            cost_pct
+        )
+
+        if training:
+            columns = st.columns(4)
+
+            columns[0].metric(
+                "Training trades",
+                training["trades"]
+            )
+
+            columns[1].metric(
+                "Target rate",
+                f"{training['target_rate']:.1f}%"
+            )
+
+            columns[2].metric(
+                "Average adverse",
+                f"{training['adverse']:.2f}%"
+            )
+
+            columns[3].metric(
+                "Estimated net average",
+                f"{training['net_average']:+.3f}%"
+            )
+
+        # ====================================================
+        # NOTES AND ERRORS
+        # ====================================================
+
+        st.caption(
+            "Suitability is a ranking score, not a probability. "
+            "Adjusted target rates are based on similarity-weighted "
+            "training trades. Validation is kept separate. "
+            "All historical trades use a conservative stop-first "
+            "assumption when stop and target are touched in one candle. "
+            "Estimated costs are deducted once per completed trade. "
+            "Funding, market impact and actual execution differences "
+            "are not included."
+        )
 
         if errors:
             with st.expander(
@@ -1160,22 +1225,21 @@ if run_scan:
     except Exception as error:
         st.error(f"Scanner error: {str(error)}")
 
-
 else:
     st.info(
-        "Select the number of markets in the sidebar, "
-        "then press Run Top Hunter 2.7."
+        "Choose your market count and estimated round-trip cost, "
+        "then press Run Top Hunter 2.8."
     )
 
     st.markdown(
         """
-        **Version 2.7 improvements**
+        **Version 2.8 improvements**
 
-        - Up to 1,500 completed 15-minute candles per market
-        - Separate chronological training and validation periods
-        - Non-overlapping historical trades on each pair
-        - Candidate ratings based only on training history
-        - Independent validation results
-        - All qualifying A and B candidates displayed
+        - Copy-trading suitability ranking
+        - Six-coin watchlist
+        - 6, 12 and 24-hour target speed
+        - Estimated net return after trading costs
+        - Independent validation retained
+        - All current A/B candidates displayed
         """
     )
