@@ -70,7 +70,7 @@ def get_markets():
     for item in instruments:
         symbol = item.get("instId", "")
 
-        if not symbol.endswith("-USDT"):
+        if not symbol.endswith("-USDT-SWAP"):
             continue
 
         if item.get("state") != "live":
