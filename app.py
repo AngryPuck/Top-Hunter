@@ -1,6 +1,7 @@
 
 import streamlit as st
 import pandas as pd
+import numpy as np
 import requests
 import time
 
@@ -13,67 +14,118 @@ st.set_page_config(
 )
 
 st.title("🎯 TOP HUNTER")
-st.subheader("Crypto Futures Early-Entry Scanner")
-st.caption("OKX USDT Perpetual Futures | 15-minute analysis")
+st.caption("Version 2.1 — Early Entry Detection")
+st.write("USDT perpetual futures scanner | Short opportunities")
 
-@st.cache_data(ttl=60)
-def get_json(path, params):
+st.info(
+    "Experimental screening tool. Signals are candidates for further "
+    "review, not guaranteed trading opportunities."
+)
+
+
+def get_json(endpoint, params=None):
+    url = BASE_URL + endpoint
     response = requests.get(
-        BASE_URL + path,
+        url,
         params=params,
-        timeout=20,
-        headers={"User-Agent": "TopHunter/1.0"}
+        timeout=15,
+        headers={"User-Agent": "TopHunter/2.1"}
     )
     response.raise_for_status()
-    result = response.json()
+    data = response.json()
 
-    if result.get("code") != "0":
-        raise RuntimeError(result.get("msg", "OKX API error"))
+    if data.get("code") != "0":
+        raise Exception(data.get("msg", "OKX API error"))
 
-    return result["data"]
+    return data.get("data", [])
 
 
-@st.cache_data(ttl=60)
 def get_market():
-
     instruments = get_json(
         "/api/v5/public/instruments",
         {"instType": "SWAP"}
     )
-
-    symbols = {
-        item["instId"]
-        for item in instruments
-        if item.get("state") == "live"
-        and item.get("settleCcy") == "USDT"
-        and item.get("instId", "").endswith("-USDT-SWAP")
-        and not item.get("instId", "").startswith(
-            ("BTC-", "ETH-")
-        )
-    }
 
     tickers = get_json(
         "/api/v5/market/tickers",
         {"instType": "SWAP"}
     )
 
-    market = [
-        item for item in tickers
-        if item["instId"] in symbols
-    ]
+    ticker_map = {
+        item["instId"]: item
+        for item in tickers
+    }
 
-    market.sort(
-        key=lambda x: float(
-            x.get("volCcy24h") or 0
-        ),
+    markets = []
+
+    for instrument in instruments:
+        symbol = instrument.get("instId", "")
+
+        if instrument.get("state") != "live":
+            continue
+
+        if instrument.get("settleCcy") != "USDT":
+            continue
+
+        if not symbol.endswith("-USDT-SWAP"):
+            continue
+
+        base = symbol.split("-")[0]
+
+        if base in ["BTC", "ETH"]:
+            continue
+
+        ticker = ticker_map.get(symbol)
+
+        if not ticker:
+            continue
+
+        try:
+            volume = float(ticker.get("volCcy24h", 0))
+            price = float(ticker.get("last", 0))
+
+            if price > 0:
+                markets.append({
+                    "symbol": symbol,
+                    "price": price,
+                    "volume": volume
+                })
+
+        except (ValueError, TypeError):
+            continue
+
+    markets.sort(
+        key=lambda x: x["volume"],
         reverse=True
     )
 
-    return market
+    return markets
+
+
+def calculate_rsi(series, period=14):
+    delta = series.diff()
+
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+
+    avg_gain = gain.ewm(
+        alpha=1 / period,
+        adjust=False
+    ).mean()
+
+    avg_loss = loss.ewm(
+        alpha=1 / period,
+        adjust=False
+    ).mean()
+
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+
+    rsi = 100 - (100 / (1 + rs))
+
+    return rsi.fillna(50)
 
 
 def analyze(symbol):
-
     candles = get_json(
         "/api/v5/market/candles",
         {
@@ -83,214 +135,338 @@ def analyze(symbol):
         }
     )
 
-    if not candles:
-        raise ValueError("No candles")
-
-    candles = [
-        row for row in candles
-        if len(row) >= 9 and row[8] == "1"
-    ]
-
-    candles.reverse()
-
-    if len(candles) < 30:
-        raise ValueError("Insufficient completed candles")
+    if len(candles) < 40:
+        return None
 
     df = pd.DataFrame(
         candles,
         columns=[
             "time", "open", "high", "low",
-            "close", "volume", "volCcy",
-            "volCcyQuote", "confirm"
+            "close", "volume", "vol_currency",
+            "vol_quote", "confirm"
         ]
     )
 
-    for col in [
-        "open", "high", "low", "close",
-        "volCcyQuote"
+    for column in [
+        "open", "high", "low", "close", "volume"
     ]:
-        df[col] = pd.to_numeric(
-            df[col], errors="coerce"
+        df[column] = pd.to_numeric(
+            df[column],
+            errors="coerce"
         )
 
+    df = df[df["confirm"] == "1"].copy()
+    df = df.sort_values("time").reset_index(drop=True)
+
+    if len(df) < 30:
+        return None
+
     close = df["close"]
-    volume = df["volCcyQuote"]
+    high = df["high"]
 
-    ema9 = close.ewm(
-        span=9, adjust=False
+    df["ema9"] = close.ewm(
+        span=9,
+        adjust=False
     ).mean()
 
-    ema21 = close.ewm(
-        span=21, adjust=False
+    df["ema21"] = close.ewm(
+        span=21,
+        adjust=False
     ).mean()
 
-    delta = close.diff()
+    df["rsi"] = calculate_rsi(close)
 
-    gain = delta.clip(lower=0).ewm(
-        alpha=1/14,
-        adjust=False,
-        min_periods=14
-    ).mean()
+    latest = df.iloc[-1]
+    previous = df.iloc[-2]
 
-    loss = -delta.clip(upper=0).ewm(
-        alpha=1/14,
-        adjust=False,
-        min_periods=14
-    ).mean()
+    price = float(latest["close"])
+    ema9 = float(latest["ema9"])
+    ema21 = float(latest["ema21"])
+    rsi = float(latest["rsi"])
 
-    rs = gain / loss.replace(0, float("nan"))
-    rsi = 100 - (100 / (1 + rs))
+    if price <= 0:
+        return None
 
-    i = -1
-
-    price = close.iloc[i]
-    previous = close.iloc[i-1]
-
-    current_rsi = rsi.iloc[i]
-
-    avg_volume = volume.iloc[-21:-1].mean()
-
-    volume_ratio = (
-        volume.iloc[i] / avg_volume
-        if avg_volume > 0 else 0
-    )
-
-    price_change = (
-        (price / previous) - 1
+    change_15m = (
+        (price / float(previous["close"])) - 1
     ) * 100
 
-    score = 0
+    previous_volume = df["volume"].iloc[-21:-1].mean()
 
-    if price < ema9.iloc[i]:
-        score += 25
+    volume_ratio = (
+        float(latest["volume"]) / previous_volume
+        if previous_volume > 0 else 0
+    )
 
-    if ema9.iloc[i] < ema21.iloc[i]:
-        score += 25
+    recent_high = float(
+        high.iloc[-21:-1].max()
+    )
 
-    if pd.notna(current_rsi) and 35 <= current_rsi <= 60:
-        score += 20
+    drop_from_high = (
+        (price / recent_high) - 1
+    ) * 100 if recent_high > 0 else 0
 
-    if price_change < 0:
-        score += 15
+    ema_distance = (
+        (price / ema9) - 1
+    ) * 100 if ema9 > 0 else 0
+
+    bearish_trend = (
+        ema9 < ema21 and price < ema21
+    )
+
+    # Original bearish candidate score
+    original_score = 0
+
+    if price < ema9:
+        original_score += 25
+
+    if ema9 < ema21:
+        original_score += 25
+
+    if 35 <= rsi <= 60:
+        original_score += 20
+
+    if change_15m < 0:
+        original_score += 15
 
     if volume_ratio >= 1.3:
-        score += 15
+        original_score += 15
+
+    # New entry-quality score
+    entry_score = 0
+
+    if ema9 < ema21:
+        entry_score += 15
+
+    if price < ema21:
+        entry_score += 15
+
+    if 40 <= rsi <= 58:
+        entry_score += 20
+    elif 35 <= rsi <= 65:
+        entry_score += 12
+
+    if -1.2 <= change_15m <= -0.1:
+        entry_score += 15
+    elif -2.0 <= change_15m < 0:
+        entry_score += 8
+
+    if volume_ratio >= 1.5:
+        entry_score += 15
+    elif volume_ratio >= 1.2:
+        entry_score += 10
+
+    if abs(ema_distance) <= 0.8:
+        entry_score += 20
+    elif abs(ema_distance) <= 1.5:
+        entry_score += 12
+
+    # Early / late classification
+    late_reasons = []
+
+    if rsi < 32:
+        late_reasons.append("Oversold RSI")
+
+    if change_15m <= -2.5:
+        late_reasons.append("Sharp 15m drop")
+
+    if drop_from_high <= -5:
+        late_reasons.append("Far below recent high")
+
+    if price < ema21 and (
+        (price / ema21 - 1) * 100
+    ) <= -2.5:
+        late_reasons.append("Extended below EMA21")
+
+    if late_reasons:
+        classification = "LATE / EXTENDED"
+
+    elif (
+        bearish_trend
+        and 38 <= rsi <= 62
+        and -4 <= drop_from_high <= -0.5
+        and abs(ema_distance) <= 1.5
+        and -1.8 <= change_15m <= 0.5
+    ):
+        classification = "EARLY SHORT"
+
+    elif bearish_trend:
+        classification = "DEVELOPING"
+
+    else:
+        classification = "WATCH"
 
     return {
         "Pair": symbol,
         "Price": price,
-        "RSI": round(current_rsi, 1),
+        "RSI": round(rsi, 1),
         "Volume Ratio": round(volume_ratio, 2),
-        "15m Change %": round(price_change, 2),
-        "Score": score
+        "15m Change %": round(change_15m, 2),
+        "Original Score": original_score,
+        "Entry Score": entry_score,
+        "Setup": classification,
+        "From Recent High %": round(drop_from_high, 2),
+        "EMA9 Distance %": round(ema_distance, 2),
+        "Warning": ", ".join(late_reasons)
     }
 
 
-st.sidebar.header("Scanner Settings")
+# Scanner controls
+st.subheader("Scanner Settings")
 
-scan_limit = st.sidebar.slider(
-    "Pairs to scan",
+scan_limit = st.slider(
+    "Number of markets to scan",
     min_value=20,
     max_value=100,
     value=40,
     step=10
 )
 
-st.sidebar.info(
-    "USDT perpetuals only. BTC and ETH excluded."
+run_scan = st.button(
+    "🚀 RUN TOP HUNTER",
+    type="primary",
+    use_container_width=True
 )
 
-if st.button("🔎 RUN TOP HUNTER", type="primary"):
+if run_scan:
+    progress = st.progress(0)
+    status = st.empty()
 
     try:
-        market = get_market()
-        selected = market[:scan_limit]
+        status.write("Connecting to OKX...")
+        markets = get_market()
+
+        markets = markets[:scan_limit]
 
         results = []
-        failures = 0
+        errors = 0
 
-        progress = st.progress(0)
-        status = st.empty()
+        total = len(markets)
 
-        for i, ticker in enumerate(selected):
-
-            symbol = ticker["instId"]
+        for i, market in enumerate(markets):
+            symbol = market["symbol"]
 
             status.write(
-                f"Scanning {symbol} "
-                f"({i+1}/{len(selected)})"
+                f"Scanning {symbol} ({i + 1}/{total})"
             )
 
             try:
-                results.append(analyze(symbol))
+                result = analyze(symbol)
+
+                if result:
+                    results.append(result)
+
             except Exception:
-                failures += 1
+                errors += 1
 
             progress.progress(
-                (i + 1) / len(selected)
+                int((i + 1) / total * 100)
             )
 
-            time.sleep(0.12)
+            time.sleep(0.08)
 
-        progress.empty()
-        status.empty()
+        if not results:
+            st.warning(
+                "No results returned. Please try again."
+            )
 
-        if results:
+        else:
+            df_results = pd.DataFrame(results)
 
-            df = pd.DataFrame(results)
-
-            df = df.sort_values(
-                "Score",
+            df_results = df_results.sort_values(
+                ["Entry Score", "Original Score"],
                 ascending=False
-            )
+            ).reset_index(drop=True)
 
-            signals = df[
-                (df["Score"] >= 60)
-                & (df["15m Change %"] < 0)
+            early = df_results[
+                df_results["Setup"] == "EARLY SHORT"
             ]
 
-            col1, col2, col3 = st.columns(3)
+            developing = df_results[
+                df_results["Setup"] == "DEVELOPING"
+            ]
 
-            col1.metric("Pairs scanned", len(results))
-            col2.metric("Short candidates", len(signals))
-            col3.metric("Scan errors", failures)
+            late = df_results[
+                df_results["Setup"] == "LATE / EXTENDED"
+            ]
 
-            st.subheader("🎯 Top Short Opportunities")
+            st.success("Scan completed!")
 
-            if not signals.empty:
+            col1, col2, col3, col4 = st.columns(4)
 
+            col1.metric("Scanned", len(results))
+            col2.metric("Early Shorts", len(early))
+            col3.metric("Developing", len(developing))
+            col4.metric("Late / Extended", len(late))
+
+            if errors:
+                st.caption(
+                    f"{errors} markets could not be analyzed."
+                )
+
+            st.subheader("🏹 Best Early Short Opportunities")
+
+            if len(early):
                 st.dataframe(
-                    signals,
+                    early,
                     use_container_width=True,
                     hide_index=True
                 )
-
             else:
                 st.info(
-                    "No qualifying short setups currently."
+                    "No early short setups found in this scan."
                 )
 
-            st.subheader("Full Market Scan")
+            st.subheader("Developing Bearish Setups")
+
+            if len(developing):
+                st.dataframe(
+                    developing,
+                    use_container_width=True,
+                    hide_index=True
+                )
+            else:
+                st.write("No developing setups.")
+
+            st.subheader("Late / Extended — Be Careful")
+
+            if len(late):
+                st.dataframe(
+                    late,
+                    use_container_width=True,
+                    hide_index=True
+                )
+            else:
+                st.write("No extended setups.")
+
+            st.subheader("All Scanned Results")
 
             st.dataframe(
-                df,
+                df_results,
                 use_container_width=True,
                 hide_index=True
             )
 
-        else:
-            st.error(
-                "No pairs could be analyzed. "
-                "Please try again."
+            csv = df_results.to_csv(index=False)
+
+            st.download_button(
+                "Download Scan Results",
+                data=csv,
+                file_name="top_hunter_results.csv",
+                mime="text/csv"
+            )
+
+            st.caption(
+                "Entry Score is a screening score, not a probability "
+                "of profit. Historical backtesting is the next step."
             )
 
     except Exception as e:
         st.error(f"Scanner error: {e}")
 
-
 st.divider()
 
 st.caption(
-    "TOP HUNTER v2.0 | Experimental screening tool. "
-    "Signals require independent verification."
+    "Top Hunter 2.1 | OKX public market data | "
+    "15-minute completed candles | Screening only"
 )
