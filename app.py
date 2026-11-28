@@ -6,11 +6,11 @@ import pandas as pd
 import streamlit as st
 
 # ============================================================
-# TOP HUNTER 2.8 — COPY TRADING OPTIMIZER
+# TOP HUNTER 2.9 — COPY TRADING SPEED OPTIMIZER
 # ============================================================
 
 st.set_page_config(
-    page_title="Top Hunter 2.8",
+    page_title="Top Hunter 2.9",
     page_icon="🎯",
     layout="wide"
 )
@@ -40,9 +40,9 @@ WATCHLIST = [
 
 REQUEST_TIMEOUT = 15
 
-st.title("🎯 Top Hunter 2.8")
+st.title("🎯 Top Hunter 2.9")
 st.caption(
-    "Copy Trading Optimizer | OKX USDT perpetuals | "
+    "Copy Trading Speed Optimizer | OKX USDT perpetuals | "
     "15-minute early short detection"
 )
 
@@ -51,7 +51,7 @@ st.caption(
 # ============================================================
 
 session = requests.Session()
-session.headers.update({"User-Agent": "TopHunter/2.8"})
+session.headers.update({"User-Agent": "TopHunter/2.9"})
 
 
 def get_json(path, params=None):
@@ -549,7 +549,9 @@ def historical_match(current, history):
         -np.array([item[0] for item in selected])
     )
 
-    if weights.sum() <= 0:
+    total_weight = float(weights.sum())
+
+    if total_weight <= 0:
         return None
 
     target_values = np.array([
@@ -591,6 +593,29 @@ def historical_match(current, history):
     else:
         target_time = None
 
+    # Candidate-specific target speed.
+    # Denominator is the weight of ALL 50 matches.
+    # Numerator includes only target wins inside each window.
+
+    def weighted_speed_rate(max_minutes):
+        qualifying_weight = sum(
+            weights[index]
+            for index, item in enumerate(matches)
+            if (
+                item["outcome"] == "TARGET"
+                and item["target_time"] is not None
+                and item["target_time"] <= max_minutes
+            )
+        )
+
+        return float(
+            qualifying_weight / total_weight * 100
+        )
+
+    within_6h = weighted_speed_rate(360)
+    within_12h = weighted_speed_rate(720)
+    within_24h = weighted_speed_rate(1440)
+
     quality = (
         adjusted_rate
         - max(0, adverse - 0.75) * 8
@@ -614,20 +639,16 @@ def historical_match(current, history):
     else:
         rating = "C"
 
-    # Separate copy-trading suitability score.
-    # This is a ranking score, not a probability.
-    speed = (
-        max(0, 1 - target_time / 720)
-        if target_time is not None
-        else 0
-    )
-
+    # Copy-trading suitability score.
+    # Ranking score only — NOT a probability.
     safety = max(0, 1 - adverse / 2.0)
 
     suitability = (
-        0.50 * adjusted_rate
-        + 25 * safety
-        + 25 * speed
+        0.40 * adjusted_rate
+        + 20 * safety
+        + 0.20 * within_6h
+        + 0.10 * within_12h
+        + 0.10 * within_24h
     )
 
     return {
@@ -638,6 +659,9 @@ def historical_match(current, history):
         "adverse": adverse,
         "duration": duration,
         "target_time": target_time,
+        "within_6h": within_6h,
+        "within_12h": within_12h,
+        "within_24h": within_24h,
         "quality": quality,
         "suitability": suitability
     }
@@ -748,7 +772,7 @@ st.sidebar.write("Stop: 1.0%")
 st.sidebar.write("Maximum hold: 24 hours")
 
 run_scan = st.button(
-    "🚀 Run Top Hunter 2.8",
+    "🚀 Run Top Hunter 2.9",
     type="primary",
     use_container_width=True
 )
@@ -963,6 +987,9 @@ if run_scan:
                     "Rating": item["rating"],
                     "Suitability": round(item["suitability"], 1),
                     "Adjusted Target %": round(item["adjusted_rate"], 1),
+                    "6h Target %": round(item["within_6h"], 1),
+                    "12h Target %": round(item["within_12h"], 1),
+                    "24h Target %": round(item["within_24h"], 1),
                     "Matches": item["matches"],
                     "Avg Adverse %": round(item["adverse"], 2),
                     "Target Time (min)": (
@@ -984,7 +1011,7 @@ if run_scan:
             st.download_button(
                 "Download candidates CSV",
                 candidate_df.to_csv(index=False),
-                file_name="top_hunter_28_candidates.csv",
+                file_name="top_hunter_29_candidates.csv",
                 mime="text/csv"
             )
 
@@ -1025,24 +1052,42 @@ if run_scan:
                     "Pair": symbol,
                     "Current Signal": "Early short",
                     "Rating": item.get("rating", "Pending"),
-                    "Suitability": round(
-                        item.get("suitability", 0), 1
+                    "Suitability": (
+                        round(item["suitability"], 1)
+                        if "suitability" in item else "Pending"
                     ),
-                    "Adjusted Target %": round(
-                        item.get("adjusted_rate", 0), 1
+                    "Adjusted Target %": (
+                        round(item["adjusted_rate"], 1)
+                        if "adjusted_rate" in item else "Pending"
                     ),
-                    "Avg Adverse %": round(
-                        item.get("adverse", 0), 2
+                    "6h Target %": (
+                        round(item["within_6h"], 1)
+                        if "within_6h" in item else "Pending"
+                    ),
+                    "12h Target %": (
+                        round(item["within_12h"], 1)
+                        if "within_12h" in item else "Pending"
+                    ),
+                    "24h Target %": (
+                        round(item["within_24h"], 1)
+                        if "within_24h" in item else "Pending"
+                    ),
+                    "Avg Adverse %": (
+                        round(item["adverse"], 2)
+                        if "adverse" in item else "Pending"
                     )
                 })
 
-            elif symbol in watchlist_data:
+            elif symbol in watchlist_data or symbol in market_data:
                 watch_rows.append({
                     "Pair": symbol,
                     "Current Signal": "No early short",
                     "Rating": "—",
                     "Suitability": "—",
                     "Adjusted Target %": "—",
+                    "6h Target %": "—",
+                    "12h Target %": "—",
+                    "24h Target %": "—",
                     "Avg Adverse %": "—"
                 })
 
@@ -1053,6 +1098,9 @@ if run_scan:
                     "Rating": "—",
                     "Suitability": "—",
                     "Adjusted Target %": "—",
+                    "6h Target %": "—",
+                    "12h Target %": "—",
+                    "24h Target %": "—",
                     "Avg Adverse %": "—"
                 })
 
@@ -1206,13 +1254,15 @@ if run_scan:
 
         st.caption(
             "Suitability is a ranking score, not a probability. "
-            "Adjusted target rates are based on similarity-weighted "
-            "training trades. Validation is kept separate. "
-            "All historical trades use a conservative stop-first "
-            "assumption when stop and target are touched in one candle. "
-            "Estimated costs are deducted once per completed trade. "
-            "Funding, market impact and actual execution differences "
-            "are not included."
+            "Candidate-specific speed rates use the 50 closest "
+            "similar training trades, weighted by similarity. "
+            "The denominator includes all selected matches, not "
+            "only winning trades. Independent validation remains "
+            "separate from candidate matching. All historical trades "
+            "use a conservative stop-first assumption when stop and "
+            "target are touched in one candle. Estimated costs are "
+            "deducted once per completed trade. Funding, market impact "
+            "and actual execution differences are not included."
         )
 
         if errors:
@@ -1228,18 +1278,19 @@ if run_scan:
 else:
     st.info(
         "Choose your market count and estimated round-trip cost, "
-        "then press Run Top Hunter 2.8."
+        "then press Run Top Hunter 2.9."
     )
 
     st.markdown(
         """
-        **Version 2.8 improvements**
+        **Version 2.9 improvements**
 
-        - Copy-trading suitability ranking
-        - Six-coin watchlist
-        - 6, 12 and 24-hour target speed
+        - Candidate-specific 6, 12 and 24-hour target rates
+        - Speed-weighted copy-trading suitability ranking
+        - Six-coin watchlist with individual speed figures
+        - 6, 12 and 24-hour independent validation retained
         - Estimated net return after trading costs
         - Independent validation retained
-        - All current A/B candidates displayed
+        - All current A/B/C candidates displayed
         """
     )
