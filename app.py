@@ -4,77 +4,121 @@ import pandas as pd
 import requests
 import time
 
+BASE_URL = "https://api.bybit.com"
+
 st.set_page_config(
     page_title="Top Hunter",
     page_icon="🎯",
     layout="wide"
 )
 
-BASE_URL = "https://fapi.binance.com"
-
 st.title("🎯 TOP HUNTER")
-st.subheader("Crypto Futures Short-Entry Scanner")
+st.subheader("Crypto Futures Early-Entry Scanner")
+st.caption("Bybit USDT Perpetual Market Data")
 
-st.caption("Live Binance USDT Perpetual Futures | Early-entry detection")
-
-@st.cache_data(ttl=60)
-def get_market():
-    url = BASE_URL + "/fapi/v1/exchangeInfo"
-    response = requests.get(url, timeout=15)
-    response.raise_for_status()
-    info = response.json()
-
-    symbols = [
-        s["symbol"] for s in info["symbols"]
-        if s["status"] == "TRADING"
-        and s["contractType"] == "PERPETUAL"
-        and s["quoteAsset"] == "USDT"
-        and s["baseAsset"] not in ["BTC", "ETH"]
-    ]
-
+def bybit_get(path, params):
     response = requests.get(
-        BASE_URL + "/fapi/v1/ticker/24hr",
+        BASE_URL + path,
+        params=params,
         timeout=20
     )
     response.raise_for_status()
+    data = response.json()
 
-    tickers = response.json()
+    if data.get("retCode") != 0:
+        raise RuntimeError(data.get("retMsg", "Bybit API error"))
 
-    data = [
-        t for t in tickers
-        if t["symbol"] in symbols
+    return data["result"]
+
+
+@st.cache_data(ttl=60)
+def get_market():
+    instruments = []
+    cursor = None
+
+    while True:
+        params = {
+            "category": "linear",
+            "limit": 1000,
+            "status": "Trading"
+        }
+
+        if cursor:
+            params["cursor"] = cursor
+
+        result = bybit_get(
+            "/v5/market/instruments-info",
+            params
+        )
+
+        instruments.extend(result["list"])
+        cursor = result.get("nextPageCursor")
+
+        if not cursor:
+            break
+
+    symbols = {
+        item["symbol"]
+        for item in instruments
+        if item.get("contractType") == "LinearPerpetual"
+        and item.get("status") == "Trading"
+        and item.get("quoteCoin") == "USDT"
+        and item.get("settleCoin") == "USDT"
+        and item.get("baseCoin") not in ["BTC", "ETH"]
+    }
+
+    result = bybit_get(
+        "/v5/market/tickers",
+        {"category": "linear"}
+    )
+
+    tickers = [
+        ticker for ticker in result["list"]
+        if ticker["symbol"] in symbols
     ]
 
-    data.sort(
-        key=lambda x: float(x["quoteVolume"]),
+    tickers.sort(
+        key=lambda x: float(x["turnover24h"]),
         reverse=True
     )
 
-    return data
+    return tickers
 
 
 def analyze(symbol):
-    response = requests.get(
-        BASE_URL + "/fapi/v1/klines",
-        params={
+    result = bybit_get(
+        "/v5/market/kline",
+        {
+            "category": "linear",
             "symbol": symbol,
-            "interval": "15m",
+            "interval": "15",
             "limit": 50
-        },
-        timeout=12
+        }
     )
-    response.raise_for_status()
 
-    df = pd.DataFrame(response.json())
+    rows = result["list"]
 
-    df["close"] = df[4].astype(float)
-    df["volume"] = df[5].astype(float)
+    if len(rows) < 25:
+        raise ValueError("Insufficient candle data")
+
+    rows.reverse()
+
+    df = pd.DataFrame(
+        rows,
+        columns=[
+            "time", "open", "high",
+            "low", "close", "volume", "turnover"
+        ]
+    )
+
+    for column in ["close", "volume"]:
+        df[column] = df[column].astype(float)
 
     close = df["close"]
     volume = df["volume"]
 
-    ema9 = close.ewm(span=9).mean()
-    ema21 = close.ewm(span=21).mean()
+    ema9 = close.ewm(span=9, adjust=False).mean()
+    ema21 = close.ewm(span=21, adjust=False).mean()
 
     delta = close.diff()
     gain = delta.clip(lower=0).rolling(14).mean()
@@ -83,7 +127,6 @@ def analyze(symbol):
     rs = gain / loss.replace(0, float("nan"))
     rsi = 100 - (100 / (1 + rs))
 
-    # Use last completed candle
     i = -2
 
     current = close.iloc[i]
@@ -94,10 +137,14 @@ def analyze(symbol):
     current_ema21 = ema21.iloc[i]
 
     avg_volume = volume.iloc[-22:-2].mean()
-    volume_ratio = volume.iloc[i] / avg_volume if avg_volume else 0
+
+    volume_ratio = (
+        volume.iloc[i] / avg_volume
+        if avg_volume > 0 else 0
+    )
 
     price_change = (
-        (current / previous) - 1
+        current / previous - 1
     ) * 100
 
     score = 0
@@ -108,7 +155,7 @@ def analyze(symbol):
     if current_ema9 < current_ema21:
         score += 25
 
-    if 35 <= current_rsi <= 60:
+    if pd.notna(current_rsi) and 35 <= current_rsi <= 60:
         score += 20
 
     if price_change < 0:
@@ -135,8 +182,7 @@ scan_limit = st.sidebar.slider(
 )
 
 st.sidebar.info(
-    "Short-entry detection only. "
-    "BTC and ETH are excluded."
+    "USDT perpetuals only. BTC and ETH excluded."
 )
 
 if st.button("🔎 RUN TOP HUNTER", type="primary"):
@@ -150,7 +196,6 @@ if st.button("🔎 RUN TOP HUNTER", type="primary"):
         status = st.empty()
 
         for i, ticker in enumerate(selected):
-
             symbol = ticker["symbol"]
 
             status.write(
@@ -158,19 +203,17 @@ if st.button("🔎 RUN TOP HUNTER", type="primary"):
             )
 
             try:
-                result = analyze(symbol)
-                results.append(result)
+                results.append(analyze(symbol))
             except Exception:
                 pass
 
             progress.progress((i + 1) / len(selected))
-            time.sleep(0.05)
+            time.sleep(0.15)
 
         progress.empty()
         status.empty()
 
         if results:
-
             df = pd.DataFrame(results)
 
             df = df.sort_values(
@@ -184,7 +227,7 @@ if st.button("🔎 RUN TOP HUNTER", type="primary"):
             ]
 
             st.success(
-                f"Scanned {len(results)} trading pairs"
+                f"Successfully scanned {len(results)} pairs"
             )
 
             st.metric(
@@ -192,16 +235,16 @@ if st.button("🔎 RUN TOP HUNTER", type="primary"):
                 len(signals)
             )
 
-            st.subheader("🎯 Highest-Ranked Short Opportunities")
+            st.subheader("🎯 Top Short Opportunities")
 
-            if len(signals):
+            if not signals.empty:
                 st.dataframe(
                     signals,
                     use_container_width=True,
                     hide_index=True
                 )
             else:
-                st.info("No qualifying short setups right now.")
+                st.info("No qualifying setups right now.")
 
             st.subheader("Full Market Scan")
 
@@ -212,7 +255,9 @@ if st.button("🔎 RUN TOP HUNTER", type="primary"):
             )
 
         else:
-            st.warning("No market data returned.")
+            st.warning(
+                "No market data returned. Try again shortly."
+            )
 
     except Exception as e:
         st.error(f"Scanner error: {e}")
@@ -220,6 +265,6 @@ if st.button("🔎 RUN TOP HUNTER", type="primary"):
 st.divider()
 
 st.caption(
-    "Top Hunter v1.0 | Experimental signals, "
-    "not financial advice. Always verify entries and risk."
+    "TOP HUNTER v1.1 | Experimental signals. "
+    "No automatic trading."
 )
