@@ -327,6 +327,12 @@ def analyze_market(symbol, df):
         round(entry_score * 0.85 + resistance_score)
     )
 
+    copy_safety_score = max(0, min(100, round(
+        copy_score * 0.70 +
+        (100 - abs(ema9_distance) * 20) * 0.15 +
+        (100 - abs(rsi - 50) * 2) * 0.15
+    )))
+
     warnings = []
 
     if rsi < 32:
@@ -375,6 +381,7 @@ def analyze_market(symbol, df):
         "Pair": symbol,
         "Price": price,
         "Copy Score": copy_score,
+        "Copy Safety"; copy_safety_score
         "Rating": rating,
         "RSI": round(rsi, 1),
         "Volume Ratio": round(volume_ratio, 2),
