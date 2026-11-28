@@ -21,4 +21,4 @@ st.markdown("""
 - Monitor floating losses and underwater duration
 """)
 
-st.success("Top Hunter is being built." 
+st.success("Top Hunter is being built.")
