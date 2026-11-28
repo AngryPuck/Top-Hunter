@@ -6,11 +6,11 @@ import pandas as pd
 import streamlit as st
 
 # ============================================================
-# TOP HUNTER 3.0 — DUAL SHORT-ENTRY OPTIMIZER
+# TOP HUNTER 3.1 — BTCC MATCH OPTIMIZER
 # ============================================================
 
 st.set_page_config(
-    page_title="Top Hunter 3.0",
+    page_title="Top Hunter 3.1",
     page_icon="🎯",
     layout="wide"
 )
@@ -27,6 +27,187 @@ STOP_PCT = 1.0
 HISTORY_MATCHES = 50
 BASELINE_HIT_RATE = 28.0
 TRAINING_SPLIT = 0.70
+REQUEST_TIMEOUT = 15
+
+# ============================================================
+# BTCC CONTRACT LIST
+# Exact BTCUSDT and ETHUSDT are excluded.
+# Related contracts such as BTCMINIUSDT remain eligible.
+# ============================================================
+
+BTCC_RAW = """
+1000BONKUSDT
+1INCHUSDT
+AAOIUSDT
+AAPLUSDT
+AAVEUSDT
+ACHUSDT
+ADAUSDT
+AEVOUSDT
+AKEUSDT
+ALGOUSDT
+AMDUSDT
+AMZNUSDT
+ANTUSDT
+APEUSDT
+API3USDT
+APTUSDT
+ARUSDT
+ARBUSDT
+ARKMUSDT
+ASMLUSDT
+ASTERUSDT
+ATOMUSDT
+AVAXUSDT
+AVGOUSDT
+AXSUSDT
+AXTIUSDT
+BCHUSDT
+BIGTIMEUSDT
+BLESSUSDT
+BNBUSDT
+BOMEUSDT
+BRETTUSDT
+BREVUSDT
+BSVUSDT
+BTCUSDT
+BTCMINIUSDT
+BZUSDT
+CFXUSDT
+CLUSDT
+COINUSDT
+COSTUSDT
+CROUSDT
+CRVUSDT
+DOGEUSDT
+DOTUSDT
+DRAMUSDT
+ENSUSDT
+ETCUSDT
+ETHUSDT
+ETHFIUSDT
+ETHWUSDT
+EVAAUSDT
+EWYUSDT
+FETUSDT
+FILUSDT
+FLOKIUSDT
+FLRUSDT
+GALAUSDT
+GASUSDT
+GOLDUSDT
+GOOGLUSDT
+GRTUSDT
+HBARUSDT
+HOODUSDT
+HYPEUSDT
+HYUNDAIUSDT
+ICPUSDT
+IDUSDT
+INJUSDT
+INTCUSDT
+IRYSUSDT
+JASMYUSDT
+JTOUSDT
+JUPUSDT
+KASUSDT
+KITEUSDT
+KORUUSDT
+LDOUSDT
+LINKUSDT
+LTCUSDT
+LUNAUSDT
+LUNCUSDT
+M-BABYDOGEUSDT
+MANAUSDT
+MANTAUSDT
+METAUSDT
+METISUSDT
+MNTUSDT
+MRVLUSDT
+MSFTUSDT
+MSTRUSDT
+MUUSDT
+NBISUSDT
+NEARUSDT
+NFLXUSDT
+NIGHTUSDT
+NOTUSDT
+NVDAUSDT
+OKBUSDT
+ONDOUSDT
+OPUSDT
+OPENAIUSDT
+ORCLUSDT
+ORDIUSDT
+PAXGUSDT
+PENDLEUSDT
+PEOPLEUSDT
+PEPEUSDT
+PIEVERSEUSDT
+PIPPINUSDT
+PLTRUSDT
+POLUSDT
+POPCATUSDT
+POWERUSDT
+PYTHUSDT
+QNTUSDT
+QQQUSDT
+RAVEUSDT
+RIVERUSDT
+RKLBUSDT
+ROSEUSDT
+RUNEUSDT
+SAMSUNGUSDT
+SANDUSDT
+SEIUSDT
+SHIBUSDT
+SILVERUSDT
+SKHYUSDT
+SNDKUSDT
+SNXXUSDT
+SOLUSDT
+SOXLUSDT
+SOXSUSDT
+SPCXUSDT
+SPYUSDT
+STRKUSDT
+STXUSDT
+SUIUSDT
+TECH100USDT
+THETAUSDT
+TIAUSDT
+TRBUSDT
+TRUMPUSDT
+TRXUSDT
+TSLAUSDT
+TSMUSDT
+TURBOUSDT
+UNIUSDT
+VETUSDT
+WIFUSDT
+WLDUSDT
+WLFIUSDT
+XAIUSDT
+XLMUSDT
+XMRUSDT
+XRPUSDT
+ZECUSDT
+ZROUSDT
+"""
+
+BTCC_ALL = sorted(set(
+    line.strip().upper()
+    for line in BTCC_RAW.splitlines()
+    if line.strip()
+))
+
+BTCC_EXCLUDED = {"BTCUSDT", "ETHUSDT"}
+
+BTCC_PAIRS = [
+    symbol for symbol in BTCC_ALL
+    if symbol not in BTCC_EXCLUDED
+]
 
 WATCHLIST = [
     "MEW-USDT-SWAP",
@@ -37,16 +218,40 @@ WATCHLIST = [
     "GALA-USDT-SWAP"
 ]
 
-REQUEST_TIMEOUT = 15
-
-st.title("🎯 Top Hunter 3.0")
+st.title("🎯 Top Hunter 3.1")
 st.caption(
-    "Dual Short-Entry Optimizer | OKX USDT perpetuals | "
-    "1-hour trend + 15-minute entries"
+    "BTCC Match Optimizer | OKX USDT perpetual market data | "
+    "1-hour trend + 15-minute short entries"
 )
 
 session = requests.Session()
-session.headers.update({"User-Agent": "TopHunter/3.0"})
+session.headers.update({"User-Agent": "TopHunter/3.1"})
+
+
+# ============================================================
+# SYMBOL MATCHING
+# ============================================================
+
+def btcc_to_okx(symbol):
+    symbol = str(symbol).upper().strip()
+
+    if not symbol.endswith("USDT"):
+        return None
+
+    base = symbol[:-4]
+
+    if not base:
+        return None
+
+    return f"{base}-USDT-SWAP"
+
+
+def okx_to_btcc(symbol):
+    if not str(symbol).endswith("-USDT-SWAP"):
+        return None
+
+    base = str(symbol).replace("-USDT-SWAP", "")
+    return base + "USDT"
 
 
 # ============================================================
@@ -59,6 +264,7 @@ def get_json(path, params=None):
         params=params,
         timeout=REQUEST_TIMEOUT
     )
+
     response.raise_for_status()
     result = response.json()
 
@@ -95,7 +301,12 @@ def get_markets():
         if instrument.get("state") != "live":
             continue
 
-        if symbol.split("-")[0] in ["BTC", "ETH"]:
+        # Exclude only the exact BTC and ETH spot-style
+        # USDT perpetual pairs. Keep related contracts.
+        if symbol in [
+            "BTC-USDT-SWAP",
+            "ETH-USDT-SWAP"
+        ]:
             continue
 
         ticker = ticker_map.get(symbol)
@@ -114,6 +325,7 @@ def get_markets():
 
         markets.append({
             "symbol": symbol,
+            "btcc_symbol": okx_to_btcc(symbol),
             "volume": volume,
             "price": price
         })
@@ -125,6 +337,10 @@ def get_markets():
 
     return markets
 
+
+# ============================================================
+# CANDLE DATA
+# ============================================================
 
 def parse_candles(rows):
     parsed = []
@@ -328,7 +544,8 @@ def add_indicators(df):
 
 
 # ============================================================
-# 1-HOUR MARKET CONTEXT
+# 1-HOUR CONTEXT
+# Only use hourly candles after they have closed.
 # ============================================================
 
 def add_hourly_context(data_15m, data_1h):
@@ -346,6 +563,13 @@ def add_hourly_context(data_15m, data_1h):
         "ema20": "hour_ema20",
         "ema50": "hour_ema50"
     })
+
+    # OKX timestamps mark the start of the candle.
+    # Shift by one hour so the closed candle is only
+    # available after its actual closing time.
+    hourly["timestamp"] = (
+        hourly["timestamp"] + 60 * 60 * 1000
+    )
 
     merged = pd.merge_asof(
         data_15m.sort_values("timestamp"),
@@ -369,7 +593,6 @@ def add_hourly_context(data_15m, data_1h):
 
 # ============================================================
 # ORIGINAL EARLY SHORT SIGNAL
-# RETAINED FOR HISTORICAL COMPARISON
 # ============================================================
 
 def is_early_signal(row):
@@ -423,7 +646,7 @@ def get_entry_score(row):
 
 
 # ============================================================
-# NEW ENGINE 1: BREAKDOWN HUNTER
+# BREAKDOWN HUNTER
 # ============================================================
 
 def find_breakdown(row):
@@ -435,7 +658,7 @@ def find_breakdown(row):
     if any(pd.isna(row.get(key)) for key in required):
         return False
 
-    breakdown = (
+    return bool(
         row["close"] < row["previous_low"]
         and row["ema9"] < row["ema21"]
         and row["rsi"] < 55
@@ -443,11 +666,9 @@ def find_breakdown(row):
         and bool(row["hour_weak"])
     )
 
-    return bool(breakdown)
-
 
 # ============================================================
-# NEW ENGINE 2: RESISTANCE HUNTER
+# RESISTANCE HUNTER
 # ============================================================
 
 def find_resistance_rejection(row):
@@ -475,8 +696,7 @@ def find_resistance_rejection(row):
     return bool(
         near_resistance
         and bearish_candle
-        and row["rsi"] >= 42
-        and row["rsi"] <= 72
+        and 42 <= row["rsi"] <= 72
         and bool(row["hour_weak"])
     )
 
@@ -510,19 +730,16 @@ def calculate_short_setup(row, setup_type):
         return None
 
     if setup_type == "BREAKDOWN":
-        # Look for a retest of broken support.
         entry = support * 1.001
         setup_description = "Breakdown retest"
 
     elif setup_type == "RESISTANCE":
-        # Aim to enter just below the resistance zone.
         entry = resistance * 0.998
         setup_description = "Resistance rejection"
 
     else:
         return None
 
-    # Reject levels that are too far from the market.
     distance = abs(entry / current - 1) * 100
 
     if distance > 3.0:
@@ -531,7 +748,6 @@ def calculate_short_setup(row, setup_type):
     stop = entry * (1 + STOP_PCT / 100)
     target = entry * (1 - TARGET_PCT / 100)
 
-    # Entry status is guidance, not an order instruction.
     if distance <= 0.25:
         status = "ENTRY ZONE"
     elif current < entry:
@@ -565,8 +781,7 @@ def calculate_short_setup(row, setup_type):
 
 
 # ============================================================
-# SETUP CONFIDENCE SCORE
-# A RANKING SCORE, NOT A PROBABILITY
+# CONFIDENCE RANKING
 # ============================================================
 
 def setup_confidence(row, setup_type):
@@ -600,7 +815,7 @@ def setup_confidence(row, setup_type):
 
 
 # ============================================================
-# HISTORICAL TRADE SIMULATION — ORIGINAL BASELINE
+# HISTORICAL TRADE SIMULATION
 # ============================================================
 
 def test_trade(data, signal_index, stop_pct=STOP_PCT):
@@ -647,6 +862,7 @@ def test_trade(data, signal_index, stop_pct=STOP_PCT):
         max_adverse = max(max_adverse, adverse)
         max_favourable = max(max_favourable, favourable)
 
+        # Conservative assumption: stop first.
         if high >= stop_price:
             return {
                 "outcome": "STOP",
@@ -728,7 +944,6 @@ def collect_segment_trades(data, symbol, start_index, end_index):
 
         record = feature_record(row, symbol)
         record.update(result)
-
         trades.append(record)
 
         next_allowed_entry = (
@@ -984,11 +1199,22 @@ def summarize_trades(trades, cost_pct):
 # SIDEBAR
 # ============================================================
 
-st.sidebar.header("Scanner settings")
+st.sidebar.header("BTCC scanner settings")
 
-market_limit = st.sidebar.slider(
+st.sidebar.metric(
+    "BTCC eligible contracts",
+    len(BTCC_PAIRS)
+)
+
+scan_mode = st.sidebar.radio(
     "Markets to scan",
-    20, 100, 40, 10
+    [
+        "All matching BTCC pairs",
+        "Top 40 by OKX volume",
+        "Top 60 by OKX volume",
+        "Top 100 by OKX volume"
+    ],
+    index=0
 )
 
 cost_pct = st.sidebar.number_input(
@@ -1001,8 +1227,8 @@ cost_pct = st.sidebar.number_input(
 )
 
 st.sidebar.caption(
-    "Estimated cost only. Replace with actual BTCC fees, "
-    "funding and execution costs when known."
+    "Estimated cost only. Actual BTCC fees, funding "
+    "and execution costs may differ."
 )
 
 st.sidebar.write("**Trade parameters**")
@@ -1013,7 +1239,7 @@ st.sidebar.write("Stop: 1.0%")
 st.sidebar.write("Maximum hold: 24 hours")
 
 run_scan = st.button(
-    "🚀 Run Top Hunter 3.0",
+    "🚀 Run Top Hunter 3.1",
     type="primary",
     use_container_width=True
 )
@@ -1026,17 +1252,135 @@ run_scan = st.button(
 if run_scan:
 
     try:
-        with st.spinner("Loading OKX markets..."):
+        with st.spinner("Loading OKX markets and matching BTCC contracts..."):
             markets = get_markets()
 
         if not markets:
             st.error("No eligible OKX USDT markets returned.")
             st.stop()
 
-        selected_markets = markets[:market_limit]
+        btcc_lookup = {
+            symbol: btcc_to_okx(symbol)
+            for symbol in BTCC_PAIRS
+        }
+
+        okx_symbols = {
+            market["symbol"] for market in markets
+        }
+
+        matching_btcc = [
+            symbol for symbol, okx_symbol in btcc_lookup.items()
+            if okx_symbol in okx_symbols
+        ]
+
+        unmatched_btcc = [
+            symbol for symbol, okx_symbol in btcc_lookup.items()
+            if okx_symbol not in okx_symbols
+        ]
+
+        matching_okx = [
+            market for market in markets
+            if market["symbol"] in {
+                btcc_lookup[symbol]
+                for symbol in matching_btcc
+            }
+        ]
+
+        # Scan only matched BTCC pairs by default.
+        if scan_mode == "All matching BTCC pairs":
+            selected_markets = matching_okx
+
+        elif scan_mode == "Top 40 by OKX volume":
+            selected_markets = matching_okx[:40]
+
+        elif scan_mode == "Top 60 by OKX volume":
+            selected_markets = matching_okx[:60]
+
+        else:
+            selected_markets = matching_okx[:100]
+
+        # Keep previous watchlist pairs in the scan when available.
+        selected_symbols = {
+            market["symbol"] for market in selected_markets
+        }
+
+        for market in matching_okx:
+            if (
+                market["symbol"] in WATCHLIST
+                and market["symbol"] not in selected_symbols
+            ):
+                selected_markets.append(market)
+                selected_symbols.add(market["symbol"])
+
+        st.subheader("BTCC / OKX market matching")
+
+        columns = st.columns(4)
+
+        columns[0].metric(
+            "BTCC contracts supplied",
+            len(BTCC_ALL)
+        )
+
+        columns[1].metric(
+            "Eligible after exclusions",
+            len(BTCC_PAIRS)
+        )
+
+        columns[2].metric(
+            "Matching OKX pairs",
+            len(matching_btcc)
+        )
+
+        columns[3].metric(
+            "Not matched on OKX",
+            len(unmatched_btcc)
+        )
+
+        match_rows = []
+
+        for market in matching_okx:
+            match_rows.append({
+                "BTCC Pair": market["btcc_symbol"],
+                "OKX Contract": market["symbol"],
+                "OKX 24h Volume": market["volume"],
+                "OKX Price": market["price"]
+            })
+
+        match_df = pd.DataFrame(match_rows)
+
+        if not match_df.empty:
+            st.write("**Matched contracts**")
+            st.dataframe(
+                match_df,
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.download_button(
+                "Download matched BTCC pairs",
+                match_df.to_csv(index=False),
+                file_name="top_hunter_31_btcc_matches.csv",
+                mime="text/csv"
+            )
+
+        with st.expander(
+            f"BTCC contracts not currently matched on OKX ({len(unmatched_btcc)})"
+        ):
+            st.write(", ".join(unmatched_btcc))
+
+            unmatched_df = pd.DataFrame({
+                "Unmatched BTCC Pair": unmatched_btcc
+            })
+
+            st.download_button(
+                "Download unmatched BTCC pairs",
+                unmatched_df.to_csv(index=False),
+                file_name="top_hunter_31_unmatched_btcc.csv",
+                mime="text/csv"
+            )
 
         st.info(
-            f"Scanning {len(selected_markets)} markets. "
+            f"Scanning {len(selected_markets)} matched BTCC pairs. "
             "Both 15-minute and 1-hour data are being checked."
         )
 
@@ -1083,7 +1427,6 @@ if run_scan:
                 market_data[symbol] = data
                 total_bars.append(len(data))
 
-                # Retain the original 2.9 historical baseline.
                 split = int(
                     len(data) * TRAINING_SPLIT
                 )
@@ -1114,7 +1457,6 @@ if run_scan:
                     setup_types.append("RESISTANCE")
 
                 elif find_resistance_approach(latest):
-                    # Show approaching resistance separately.
                     setup_types.append("RESISTANCE")
 
                 for setup_type in setup_types:
@@ -1133,6 +1475,7 @@ if run_scan:
 
                     candidate = {
                         "Pair": symbol,
+                        "BTCC Pair": market["btcc_symbol"],
                         "Setup": setup_type,
                         "Status": setup["status"],
                         "Confidence": confidence,
@@ -1193,10 +1536,10 @@ if run_scan:
         )
 
         # ====================================================
-        # DUAL SHORT-ENTRY RESULTS
+        # SHORT ENTRY OPPORTUNITIES
         # ====================================================
 
-        st.subheader("🎯 Short-entry opportunities")
+        st.subheader("🎯 BTCC short-entry opportunities")
 
         if short_setups:
             setup_df = pd.DataFrame(short_setups)
@@ -1235,7 +1578,7 @@ if run_scan:
             st.download_button(
                 "Download short-entry setups CSV",
                 setup_df.to_csv(index=False),
-                file_name="top_hunter_30_short_setups.csv",
+                file_name="top_hunter_31_short_setups.csv",
                 mime="text/csv"
             )
 
@@ -1261,12 +1604,11 @@ if run_scan:
                 resistance_count
             )
 
-            # Detailed view of the strongest candidates.
             st.subheader("Entry details")
 
             for item in setup_df.head(8).to_dict("records"):
                 with st.expander(
-                    f"{item['Pair']} — {item['Setup']} — "
+                    f"{item['BTCC Pair']} — {item['Setup']} — "
                     f"{item['Status']}"
                 ):
                     columns = st.columns(3)
@@ -1317,7 +1659,7 @@ if run_scan:
             )
 
         # ====================================================
-        # ORIGINAL 2.9 HISTORICAL CANDIDATE COMPARISON
+        # ORIGINAL HISTORICAL CANDIDATE COMPARISON
         # ====================================================
 
         st.subheader("Original early-short historical comparison")
@@ -1384,7 +1726,7 @@ if run_scan:
             st.download_button(
                 "Download historical candidates CSV",
                 candidate_df.to_csv(index=False),
-                file_name="top_hunter_30_historical_candidates.csv",
+                file_name="top_hunter_31_historical_candidates.csv",
                 mime="text/csv"
             )
 
@@ -1394,7 +1736,7 @@ if run_scan:
             )
 
         # ====================================================
-        # INDEPENDENT VALIDATION — ORIGINAL BASELINE
+        # INDEPENDENT VALIDATION
         # ====================================================
 
         st.subheader("Independent validation — original strategy")
@@ -1525,22 +1867,21 @@ if run_scan:
             )
 
         # ====================================================
-        # IMPORTANT NOTES
+        # NOTES AND ERRORS
         # ====================================================
 
         st.caption(
-            "Top Hunter 3.0 provides estimated entry zones, not "
-            "guaranteed fills or trade instructions. Confidence is "
-            "a ranking score, not a probability. The original "
-            "historical validation uses next-candle market entries "
-            "and does NOT validate the new retest or resistance "
-            "entry prices. Dedicated entry-price backtesting is "
-            "required before relying on those levels. Historical "
-            "trades use stop-first assumptions when stop and target "
-            "are touched in the same candle. Estimated costs are "
-            "deducted once per completed baseline trade. Funding, "
-            "slippage, market impact and actual execution differences "
-            "are not fully modelled."
+            "Top Hunter 3.1 uses OKX prices and candles as a proxy "
+            "for BTCC markets. Matched contract names do not guarantee "
+            "identical prices, liquidity, spreads or execution. "
+            "Entry zones are estimates, not guaranteed fills. "
+            "Confidence is a ranking score, not a probability. "
+            "The original historical validation uses next-candle "
+            "market entries and does NOT validate the new retest or "
+            "resistance entry prices. Historical results do not "
+            "include actual BTCC funding, slippage or execution "
+            "differences. Hourly context is aligned only after "
+            "completed hourly candles."
         )
 
         if errors:
@@ -1555,21 +1896,23 @@ if run_scan:
 
 else:
     st.info(
-        "Choose your market count and estimated round-trip cost, "
-        "then press Run Top Hunter 3.0."
+        "Choose your BTCC scan coverage and estimated round-trip "
+        "cost, then press Run Top Hunter 3.1."
     )
 
     st.markdown(
         """
-        **Version 3.0 features**
+        **Version 3.1 features**
 
+        - BTCC contract matching against OKX USDT perpetuals
+        - All matching BTCC pairs scanned by default
+        - Unmatched BTCC contracts reported separately
         - Breakdown Hunter for emerging downward moves
         - Resistance Hunter for bearish rejection opportunities
         - 1-hour trend confirmation
         - 15-minute entry detection
         - Estimated entry zone, stop and target
         - Confidence ranking for short setups
-        - Original 2.9 historical matching retained
-        - Original independent validation retained
+        - Original historical matching and validation retained
         """
     )
