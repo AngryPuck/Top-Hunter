@@ -381,7 +381,7 @@ def analyze_market(symbol, df):
         "Pair": symbol,
         "Price": price,
         "Copy Score": copy_score,
-        "Copy Safety"; copy_safety_score,
+        "Copy Safety": copy_safety_score,
         "Rating": rating,
         "RSI": round(rsi, 1),
         "Volume Ratio": round(volume_ratio, 2),
