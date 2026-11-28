@@ -245,7 +245,7 @@ def is_early_signal(row):
         row["ema9"] < row["ema21"]
         and row["close"] < row["ema21"]
         and 38 <= row["rsi"] <= 62
-        and -4 <= row["resistance_gap"] <= -0.5
+        and 0.5 <= row["resistance_gap"] <= 4
         and abs(row["ema_distance"]) <= 1.5
         and -1.8 <= row["change15"] <= 0.5
     )
