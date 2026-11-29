@@ -6,7 +6,8 @@ import pandas as pd
 import streamlit as st
 
 # ============================================================
-# TOP HUNTER 3.1 — BTCC MATCH OPTIMIZER
+# TOP HUNTER 3.1 — BTCC MULTI-TIMEFRAME SHORT HUNTER
+# 5m entry trigger | 15m setup | 1h confirmation | 4h trend
 # ============================================================
 
 st.set_page_config(
@@ -16,242 +17,50 @@ st.set_page_config(
 )
 
 BASE_URL = "https://openapi.okx.com"
-
-RECENT_CANDLES = 300
-HISTORY_PAGES = 4
-MAX_CANDLES = RECENT_CANDLES * (HISTORY_PAGES + 1)
-
-MAX_HOLD_BARS = 96
-TARGET_PCT = 2.0
-STOP_PCT = 1.0
-HISTORY_MATCHES = 50
-BASELINE_HIT_RATE = 28.0
-TRAINING_SPLIT = 0.70
 REQUEST_TIMEOUT = 15
 
-# ============================================================
-# BTCC CONTRACT LIST
-# Exact BTCUSDT and ETHUSDT are excluded.
-# Related contracts such as BTCMINIUSDT remain eligible.
-# ============================================================
+TARGET_PCT = 2.0
+STOP_PCT = 1.0
+MAX_HOLD_BARS = 96
+TRAINING_SPLIT = 0.70
+HISTORY_MATCHES = 50
+BASELINE_HIT_RATE = 28.0
 
-BTCC_RAW = """
-1000BONKUSDT
-1INCHUSDT
-AAOIUSDT
-AAPLUSDT
-AAVEUSDT
-ACHUSDT
-ADAUSDT
-AEVOUSDT
-AKEUSDT
-ALGOUSDT
-AMDUSDT
-AMZNUSDT
-ANTUSDT
-APEUSDT
-API3USDT
-APTUSDT
-ARUSDT
-ARBUSDT
-ARKMUSDT
-ASMLUSDT
-ASTERUSDT
-ATOMUSDT
-AVAXUSDT
-AVGOUSDT
-AXSUSDT
-AXTIUSDT
-BCHUSDT
-BIGTIMEUSDT
-BLESSUSDT
-BNBUSDT
-BOMEUSDT
-BRETTUSDT
-BREVUSDT
-BSVUSDT
-BTCUSDT
-BTCMINIUSDT
-BZUSDT
-CFXUSDT
-CLUSDT
-COINUSDT
-COSTUSDT
-CROUSDT
-CRVUSDT
-DOGEUSDT
-DOTUSDT
-DRAMUSDT
-ENSUSDT
-ETCUSDT
-ETHUSDT
-ETHFIUSDT
-ETHWUSDT
-EVAAUSDT
-EWYUSDT
-FETUSDT
-FILUSDT
-FLOKIUSDT
-FLRUSDT
-GALAUSDT
-GASUSDT
-GOLDUSDT
-GOOGLUSDT
-GRTUSDT
-HBARUSDT
-HOODUSDT
-HYPEUSDT
-HYUNDAIUSDT
-ICPUSDT
-IDUSDT
-INJUSDT
-INTCUSDT
-IRYSUSDT
-JASMYUSDT
-JTOUSDT
-JUPUSDT
-KASUSDT
-KITEUSDT
-KORUUSDT
-LDOUSDT
-LINKUSDT
-LTCUSDT
-LUNAUSDT
-LUNCUSDT
-M-BABYDOGEUSDT
-MANAUSDT
-MANTAUSDT
-METAUSDT
-METISUSDT
-MNTUSDT
-MRVLUSDT
-MSFTUSDT
-MSTRUSDT
-MUUSDT
-NBISUSDT
-NEARUSDT
-NFLXUSDT
-NIGHTUSDT
-NOTUSDT
-NVDAUSDT
-OKBUSDT
-ONDOUSDT
-OPUSDT
-OPENAIUSDT
-ORCLUSDT
-ORDIUSDT
-PAXGUSDT
-PENDLEUSDT
-PEOPLEUSDT
-PEPEUSDT
-PIEVERSEUSDT
-PIPPINUSDT
-PLTRUSDT
-POLUSDT
-POPCATUSDT
-POWERUSDT
-PYTHUSDT
-QNTUSDT
-QQQUSDT
-RAVEUSDT
-RIVERUSDT
-RKLBUSDT
-ROSEUSDT
-RUNEUSDT
-SAMSUNGUSDT
-SANDUSDT
-SEIUSDT
-SHIBUSDT
-SILVERUSDT
-SKHYUSDT
-SNDKUSDT
-SNXXUSDT
-SOLUSDT
-SOXLUSDT
-SOXSUSDT
-SPCXUSDT
-SPYUSDT
-STRKUSDT
-STXUSDT
-SUIUSDT
-TECH100USDT
-THETAUSDT
-TIAUSDT
-TRBUSDT
-TRUMPUSDT
-TRXUSDT
-TSLAUSDT
-TSMUSDT
-TURBOUSDT
-UNIUSDT
-VETUSDT
-WIFUSDT
-WLDUSDT
-WLFIUSDT
-XAIUSDT
-XLMUSDT
-XMRUSDT
-XRPUSDT
-ZECUSDT
-ZROUSDT
-"""
+# Historical testing is intentionally limited to the
+# highest-volume matched pairs to keep scans manageable.
+HISTORICAL_MARKET_LIMIT = 20
 
-BTCC_ALL = sorted(set(
-    line.strip().upper()
-    for line in BTCC_RAW.splitlines()
-    if line.strip()
-))
+# All pairs below came from the user's BTCC-to-OKX
+# matched contract list. The base symbol is converted
+# into the OKX USDT perpetual contract format.
+BTCC_BASES = """
+PEPE SHIB AKE WLFI FLOKI GALA DOGE BOME BIGTIME NOT OP
+NIGHT TURBO TRUMP STRK PEOPLE IRYS SEI XRP ADA PIPPIN
+WLD WIF ARB SAND FIL HBAR CFX SUI ACH PIEVERSE XLM PYTH
+TRX CRV ONDO AEVO BRETT ALGO BREV NEAR JUP FET POL RAVE
+TIA APT JTO CRO APE DOT GRT ASTER LUNA POPCAT LDO UNI
+SNXX STX ETHFI SOXL SOL 1INCH RIVER KITE ZRO MANA ARKM
+ICP THETA API3 LINK HYPE ATOM AVAX SNDK INJ KORU ETHW
+ZEC PENDLE NVDA ORDI AXS ETC LTC SOXS SKHY GAS AR AAVE
+ENS MSTR BCH SPCX OKB CL TRB MU INTC METIS BNB BZ DRAM
+NBIS AAOI QQQ AXTI GOOGL MRVL RKLB SAMSUNG TSLA HOOD
+EWY AMD AAPL COIN QNT SPY ORCL MSFT OPENAI AMZN TSM
+NFLX META AVGO PLTR COST HYUNDAI ASML
+""".split()
 
-BTCC_EXCLUDED = {"BTCUSDT", "ETHUSDT"}
-
-BTCC_PAIRS = [
-    symbol for symbol in BTCC_ALL
-    if symbol not in BTCC_EXCLUDED
+BTCC_CONTRACTS = [
+    base + "-USDT-SWAP"
+    for base in BTCC_BASES
 ]
-
-WATCHLIST = [
-    "MEW-USDT-SWAP",
-    "BLUR-USDT-SWAP",
-    "MOVE-USDT-SWAP",
-    "FLOKI-USDT-SWAP",
-    "RLS-USDT-SWAP",
-    "GALA-USDT-SWAP"
-]
-
-st.title("🎯 Top Hunter 3.1")
-st.caption(
-    "BTCC Match Optimizer | OKX USDT perpetual market data | "
-    "1-hour trend + 15-minute short entries"
-)
 
 session = requests.Session()
 session.headers.update({"User-Agent": "TopHunter/3.1"})
 
-
-# ============================================================
-# SYMBOL MATCHING
-# ============================================================
-
-def btcc_to_okx(symbol):
-    symbol = str(symbol).upper().strip()
-
-    if not symbol.endswith("USDT"):
-        return None
-
-    base = symbol[:-4]
-
-    if not base:
-        return None
-
-    return f"{base}-USDT-SWAP"
-
-
-def okx_to_btcc(symbol):
-    if not str(symbol).endswith("-USDT-SWAP"):
-        return None
-
-    base = str(symbol).replace("-USDT-SWAP", "")
-    return base + "USDT"
+st.title("🎯 Top Hunter 3.1")
+st.caption(
+    "BTCC Pair Scanner | 5m + 15m + 1h + 4h | "
+    "Breakdown Hunter + Resistance Hunter"
+)
 
 
 # ============================================================
@@ -264,7 +73,6 @@ def get_json(path, params=None):
         params=params,
         timeout=REQUEST_TIMEOUT
     )
-
     response.raise_for_status()
     result = response.json()
 
@@ -275,7 +83,7 @@ def get_json(path, params=None):
 
 
 @st.cache_data(ttl=180)
-def get_markets():
+def get_matched_markets():
     instruments = get_json(
         "/api/v5/public/instruments",
         {"instType": "SWAP"}
@@ -290,42 +98,39 @@ def get_markets():
         item["instId"]: item for item in tickers
     }
 
+    instrument_map = {
+        item.get("instId"): item
+        for item in instruments
+    }
+
     markets = []
+    unavailable = []
 
-    for instrument in instruments:
-        symbol = instrument.get("instId", "")
-
-        if not symbol.endswith("-USDT-SWAP"):
-            continue
-
-        if instrument.get("state") != "live":
-            continue
-
-        # Exclude only the exact BTC and ETH spot-style
-        # USDT perpetual pairs. Keep related contracts.
-        if symbol in [
-            "BTC-USDT-SWAP",
-            "ETH-USDT-SWAP"
-        ]:
-            continue
-
+    for symbol in BTCC_CONTRACTS:
+        instrument = instrument_map.get(symbol)
         ticker = ticker_map.get(symbol)
 
-        if not ticker:
+        if (
+            not instrument
+            or instrument.get("state") != "live"
+            or not ticker
+        ):
+            unavailable.append(symbol)
             continue
 
         try:
             volume = float(ticker.get("volCcy24h", 0))
             price = float(ticker.get("last", 0))
         except (ValueError, TypeError):
+            unavailable.append(symbol)
             continue
 
         if volume <= 0 or price <= 0:
+            unavailable.append(symbol)
             continue
 
         markets.append({
             "symbol": symbol,
-            "btcc_symbol": okx_to_btcc(symbol),
             "volume": volume,
             "price": price
         })
@@ -335,12 +140,8 @@ def get_markets():
         reverse=True
     )
 
-    return markets
+    return markets, unavailable
 
-
-# ============================================================
-# CANDLE DATA
-# ============================================================
 
 def parse_candles(rows):
     parsed = []
@@ -365,8 +166,8 @@ def parse_candles(rows):
     return parsed
 
 
-@st.cache_data(ttl=300)
-def get_candles(symbol, bar="15m", pages=4):
+@st.cache_data(ttl=240)
+def get_candles(symbol, bar, limit=300, history_pages=0):
     collected = []
 
     recent = get_json(
@@ -374,7 +175,7 @@ def get_candles(symbol, bar="15m", pages=4):
         {
             "instId": symbol,
             "bar": bar,
-            "limit": str(RECENT_CANDLES)
+            "limit": str(limit)
         }
     )
 
@@ -387,14 +188,14 @@ def get_candles(symbol, bar="15m", pages=4):
         item["timestamp"] for item in collected
     )
 
-    for _ in range(pages):
+    for _ in range(history_pages):
         try:
             older = get_json(
                 "/api/v5/market/history-candles",
                 {
                     "instId": symbol,
                     "bar": bar,
-                    "limit": str(RECENT_CANDLES),
+                    "limit": "300",
                     "after": str(oldest)
                 }
             )
@@ -429,13 +230,11 @@ def get_candles(symbol, bar="15m", pages=4):
     if df.empty:
         return df
 
-    df = (
+    return (
         df.drop_duplicates(subset=["timestamp"])
         .sort_values("timestamp")
         .reset_index(drop=True)
     )
-
-    return df.tail(MAX_CANDLES).reset_index(drop=True)
 
 
 # ============================================================
@@ -480,7 +279,7 @@ def add_indicators(df):
         100 - (100 / (1 + rs))
     ).fillna(50)
 
-    data["change_15m"] = (
+    data["change_pct"] = (
         data["close"].pct_change() * 100
     )
 
@@ -509,20 +308,6 @@ def add_indicators(df):
         (data["close"] / data["previous_low"]) - 1
     ) * 100
 
-    data["ema9_distance"] = (
-        (data["close"] / data["ema9"]) - 1
-    ) * 100
-
-    previous_close = data["close"].shift(1)
-
-    true_range = pd.concat([
-        data["high"] - data["low"],
-        (data["high"] - previous_close).abs(),
-        (data["low"] - previous_close).abs()
-    ], axis=1).max(axis=1)
-
-    data["atr"] = true_range.rolling(14).mean()
-
     data["upper_wick"] = (
         data["high"] -
         data[["open", "close"]].max(axis=1)
@@ -544,115 +329,46 @@ def add_indicators(df):
 
 
 # ============================================================
-# 1-HOUR CONTEXT
-# Only use hourly candles after they have closed.
+# MULTI-TIMEFRAME CONTEXT
 # ============================================================
 
-def add_hourly_context(data_15m, data_1h):
-    if data_15m.empty or data_1h.empty:
-        return data_15m
+def get_timeframe_state(df):
+    if df.empty or len(df) < 55:
+        return None
 
-    hourly = add_indicators(data_1h.copy())
+    latest = add_indicators(df).iloc[-1]
 
-    hourly = hourly[[
-        "timestamp", "close", "ema20", "ema50"
-    ]].copy()
+    if pd.isna(latest["ema50"]):
+        return None
 
-    hourly = hourly.rename(columns={
-        "close": "hour_close",
-        "ema20": "hour_ema20",
-        "ema50": "hour_ema50"
-    })
-
-    # OKX timestamps mark the start of the candle.
-    # Shift by one hour so the closed candle is only
-    # available after its actual closing time.
-    hourly["timestamp"] = (
-        hourly["timestamp"] + 60 * 60 * 1000
+    bearish = (
+        latest["ema20"] < latest["ema50"]
+        and latest["close"] < latest["ema20"]
     )
 
-    merged = pd.merge_asof(
-        data_15m.sort_values("timestamp"),
-        hourly.sort_values("timestamp"),
-        on="timestamp",
-        direction="backward"
+    weak = (
+        latest["ema20"] < latest["ema50"]
+        or latest["close"] < latest["ema20"]
     )
 
-    merged["hour_bearish"] = (
-        (merged["hour_ema20"] < merged["hour_ema50"])
-        & (merged["hour_close"] < merged["hour_ema20"])
-    )
-
-    merged["hour_weak"] = (
-        (merged["hour_ema20"] < merged["hour_ema50"])
-        | (merged["hour_close"] < merged["hour_ema20"])
-    )
-
-    return merged
+    return {
+        "bearish": bool(bearish),
+        "weak": bool(weak),
+        "close": float(latest["close"]),
+        "rsi": float(latest["rsi"]),
+        "ema20": float(latest["ema20"]),
+        "ema50": float(latest["ema50"])
+    }
 
 
 # ============================================================
-# ORIGINAL EARLY SHORT SIGNAL
-# ============================================================
-
-def is_early_signal(row):
-    required = [
-        "ema9", "ema21", "rsi",
-        "resistance_gap", "ema9_distance",
-        "change_15m", "volume_ratio"
-    ]
-
-    if any(pd.isna(row.get(key)) for key in required):
-        return False
-
-    return bool(
-        row["ema9"] < row["ema21"]
-        and row["close"] < row["ema21"]
-        and 38 <= row["rsi"] <= 62
-        and 0.5 <= row["resistance_gap"] <= 4.0
-        and abs(row["ema9_distance"]) <= 1.5
-        and -1.8 <= row["change_15m"] <= 0.5
-    )
-
-
-def get_entry_score(row):
-    score = 0
-
-    if row["ema9"] < row["ema21"]:
-        score += 25
-
-    if row["close"] < row["ema21"]:
-        score += 20
-
-    if 42 <= row["rsi"] <= 56:
-        score += 20
-    elif 38 <= row["rsi"] <= 62:
-        score += 12
-
-    if 0.5 <= row["resistance_gap"] <= 2.5:
-        score += 15
-    elif row["resistance_gap"] <= 4:
-        score += 8
-
-    if abs(row["ema9_distance"]) <= 0.75:
-        score += 10
-    elif abs(row["ema9_distance"]) <= 1.5:
-        score += 5
-
-    if -1.0 <= row["change_15m"] <= 0:
-        score += 10
-
-    return score
-
-
-# ============================================================
-# BREAKDOWN HUNTER
+# 15-MINUTE SETUP ENGINE
 # ============================================================
 
 def find_breakdown(row):
     required = [
         "previous_low", "ema9", "ema21",
-        "rsi", "volume_ratio", "hour_weak"
+        "rsi", "volume_ratio"
     ]
 
     if any(pd.isna(row.get(key)) for key in required):
@@ -661,21 +377,15 @@ def find_breakdown(row):
     return bool(
         row["close"] < row["previous_low"]
         and row["ema9"] < row["ema21"]
-        and row["rsi"] < 55
+        and row["rsi"] < 58
         and row["volume_ratio"] >= 1.10
-        and bool(row["hour_weak"])
     )
 
-
-# ============================================================
-# RESISTANCE HUNTER
-# ============================================================
 
 def find_resistance_rejection(row):
     required = [
         "previous_high", "resistance_gap",
-        "rsi", "volume_ratio", "hour_weak",
-        "upper_wick", "body"
+        "rsi", "upper_wick", "body"
     ]
 
     if any(pd.isna(row.get(key)) for key in required):
@@ -689,22 +399,16 @@ def find_resistance_rejection(row):
         )
     )
 
-    near_resistance = (
-        0 <= row["resistance_gap"] <= 1.5
-    )
-
     return bool(
-        near_resistance
+        0 <= row["resistance_gap"] <= 1.5
         and bearish_candle
-        and 42 <= row["rsi"] <= 72
-        and bool(row["hour_weak"])
+        and 42 <= row["rsi"] <= 75
     )
 
 
 def find_resistance_approach(row):
     required = [
-        "previous_high", "resistance_gap",
-        "rsi", "hour_weak"
+        "previous_high", "resistance_gap", "rsi"
     ]
 
     if any(pd.isna(row.get(key)) for key in required):
@@ -713,12 +417,73 @@ def find_resistance_approach(row):
     return bool(
         0 <= row["resistance_gap"] <= 1.5
         and 45 <= row["rsi"] <= 75
-        and bool(row["hour_weak"])
     )
 
 
 # ============================================================
-# ENTRY PRICE CALCULATOR
+# 5-MINUTE ENTRY TRIGGER
+# ============================================================
+
+def five_minute_trigger(df, setup_type):
+    if df.empty or len(df) < 25:
+        return {
+            "confirmed": False,
+            "description": "5m data unavailable",
+            "rsi": None,
+            "volume_ratio": None
+        }
+
+    data = add_indicators(df)
+    row = data.iloc[-1]
+
+    if pd.isna(row["volume_ratio"]):
+        volume_ratio = 0.0
+    else:
+        volume_ratio = float(row["volume_ratio"])
+
+    rejection = (
+        row["close"] < row["open"]
+        and row["upper_wick"] >= max(
+            row["body"] * 0.5,
+            row["close"] * 0.0003
+        )
+    )
+
+    bearish_momentum = (
+        row["ema9"] < row["ema21"]
+        and row["close"] < row["ema9"]
+    )
+
+    if setup_type == "RESISTANCE":
+        confirmed = bool(
+            rejection or bearish_momentum
+        )
+        description = (
+            "5m rejection / bearish turn"
+            if confirmed
+            else "Waiting for 5m rejection"
+        )
+    else:
+        confirmed = bool(
+            bearish_momentum
+            and volume_ratio >= 0.90
+        )
+        description = (
+            "5m bearish momentum confirmed"
+            if confirmed
+            else "Waiting for 5m momentum"
+        )
+
+    return {
+        "confirmed": confirmed,
+        "description": description,
+        "rsi": float(row["rsi"]),
+        "volume_ratio": volume_ratio
+    }
+
+
+# ============================================================
+# ENTRY ZONE CALCULATOR
 # ============================================================
 
 def calculate_short_setup(row, setup_type):
@@ -731,11 +496,11 @@ def calculate_short_setup(row, setup_type):
 
     if setup_type == "BREAKDOWN":
         entry = support * 1.001
-        setup_description = "Breakdown retest"
+        description = "Breakdown retest"
 
     elif setup_type == "RESISTANCE":
         entry = resistance * 0.998
-        setup_description = "Resistance rejection"
+        description = "Resistance rejection"
 
     else:
         return None
@@ -755,19 +520,9 @@ def calculate_short_setup(row, setup_type):
     else:
         status = "ENTRY PASSED / REASSESS"
 
-    if setup_type == "RESISTANCE":
-        if find_resistance_rejection(row):
-            status = (
-                "ENTRY ZONE"
-                if distance <= 0.35
-                else "REJECTION CONFIRMED"
-            )
-        else:
-            status = "WAIT FOR REJECTION"
-
     return {
         "setup": setup_type,
-        "description": setup_description,
+        "description": description,
         "current": current,
         "entry": entry,
         "entry_low": entry * 0.9985,
@@ -781,44 +536,72 @@ def calculate_short_setup(row, setup_type):
 
 
 # ============================================================
-# CONFIDENCE RANKING
+# COMBINED FOUR-TIMEFRAME RANKING
 # ============================================================
 
-def setup_confidence(row, setup_type):
+def confidence_score(row, state_1h, state_4h, trigger, setup_type):
     score = 0
 
-    if bool(row.get("hour_weak", False)):
+    # Higher timeframes carry the greatest weight.
+    if state_4h["bearish"]:
         score += 25
-
-    if row["ema9"] < row["ema21"]:
+    elif state_4h["weak"]:
         score += 15
+
+    if state_1h["bearish"]:
+        score += 20
+    elif state_1h["weak"]:
+        score += 12
+
+    # 15-minute setup confirmation.
+    if row["ema9"] < row["ema21"]:
+        score += 10
 
     if row["close"] < row["ema21"]:
         score += 10
 
-    if row["volume_ratio"] >= 1.5:
-        score += 20
-    elif row["volume_ratio"] >= 1.1:
-        score += 12
-
     if setup_type == "BREAKDOWN":
         if row["close"] < row["previous_low"]:
-            score += 25
+            score += 10
 
     if setup_type == "RESISTANCE":
         if find_resistance_rejection(row):
-            score += 25
+            score += 10
         elif find_resistance_approach(row):
-            score += 12
+            score += 5
+
+    # 5-minute entry timing.
+    if trigger["confirmed"]:
+        score += 15
 
     return min(score, 100)
 
 
 # ============================================================
-# HISTORICAL TRADE SIMULATION
+# ORIGINAL HISTORICAL BASELINE
+# 15-MINUTE NEXT-CANDLE MARKET ENTRY
 # ============================================================
 
-def test_trade(data, signal_index, stop_pct=STOP_PCT):
+def is_early_signal(row):
+    required = [
+        "ema9", "ema21", "rsi",
+        "resistance_gap", "change_pct",
+        "volume_ratio"
+    ]
+
+    if any(pd.isna(row.get(key)) for key in required):
+        return False
+
+    return bool(
+        row["ema9"] < row["ema21"]
+        and row["close"] < row["ema21"]
+        and 38 <= row["rsi"] <= 62
+        and 0.5 <= row["resistance_gap"] <= 4.0
+        and -1.8 <= row["change_pct"] <= 0.5
+    )
+
+
+def test_trade(data, signal_index):
     entry_index = signal_index + 1
 
     if entry_index >= len(data):
@@ -832,78 +615,59 @@ def test_trade(data, signal_index, stop_pct=STOP_PCT):
     if end_index - entry_index < MAX_HOLD_BARS:
         return None
 
-    entry_price = float(
-        data.iloc[entry_index]["open"]
-    )
+    entry = float(data.iloc[entry_index]["open"])
 
-    if entry_price <= 0:
+    if entry <= 0:
         return None
 
-    stop_price = entry_price * (1 + stop_pct / 100)
-    target_price = entry_price * (1 - TARGET_PCT / 100)
+    stop = entry * (1 + STOP_PCT / 100)
+    target = entry * (1 - TARGET_PCT / 100)
 
-    max_adverse = 0.0
-    max_favourable = 0.0
+    adverse_max = 0.0
+    favourable_max = 0.0
 
     for index in range(entry_index, end_index):
         candle = data.iloc[index]
-
         high = float(candle["high"])
         low = float(candle["low"])
 
-        adverse = (
-            (high / entry_price) - 1
-        ) * 100
+        adverse = (high / entry - 1) * 100
+        favourable = (entry - low) / entry * 100
 
-        favourable = (
-            (entry_price - low) / entry_price
-        ) * 100
+        adverse_max = max(adverse_max, adverse)
+        favourable_max = max(favourable_max, favourable)
 
-        max_adverse = max(max_adverse, adverse)
-        max_favourable = max(max_favourable, favourable)
-
-        # Conservative assumption: stop first.
-        if high >= stop_price:
+        # Conservative stop-first assumption.
+        if high >= stop:
             return {
                 "outcome": "STOP",
-                "gross_return": -stop_pct,
-                "adverse": max_adverse,
-                "favourable": max_favourable,
+                "gross_return": -STOP_PCT,
+                "adverse": adverse_max,
                 "duration": (index - entry_index + 1) * 15,
                 "target_time": None
             }
 
-        if low <= target_price:
+        if low <= target:
+            minutes = (index - entry_index + 1) * 15
             return {
                 "outcome": "TARGET",
                 "gross_return": TARGET_PCT,
-                "adverse": max_adverse,
-                "favourable": max_favourable,
-                "duration": (index - entry_index + 1) * 15,
-                "target_time": (index - entry_index + 1) * 15
+                "adverse": adverse_max,
+                "duration": minutes,
+                "target_time": minutes
             }
 
-    exit_price = float(
-        data.iloc[end_index - 1]["close"]
-    )
-
-    gross_return = (
-        (entry_price - exit_price) / entry_price
-    ) * 100
+    exit_price = float(data.iloc[end_index - 1]["close"])
+    gross = (entry - exit_price) / entry * 100
 
     return {
         "outcome": "TIMEOUT",
-        "gross_return": gross_return,
-        "adverse": max_adverse,
-        "favourable": max_favourable,
+        "gross_return": gross,
+        "adverse": adverse_max,
         "duration": MAX_HOLD_BARS * 15,
         "target_time": None
     }
 
-
-# ============================================================
-# TRAINING AND VALIDATION
-# ============================================================
 
 def feature_record(row, symbol):
     return {
@@ -911,25 +675,22 @@ def feature_record(row, symbol):
         "rsi": float(row["rsi"]),
         "volume_ratio": float(row["volume_ratio"]),
         "resistance_gap": float(row["resistance_gap"]),
-        "change_15m": float(row["change_15m"])
+        "change_pct": float(row["change_pct"])
     }
 
 
-def collect_segment_trades(data, symbol, start_index, end_index):
+def collect_segment_trades(data, symbol, start, end):
     trades = []
 
-    start = max(25, start_index)
-    end = min(
-        end_index,
-        len(data) - MAX_HOLD_BARS
-    )
+    start = max(25, start)
+    end = min(end, len(data) - MAX_HOLD_BARS)
 
-    next_allowed_entry = start + 1
+    next_allowed = start + 1
 
     for index in range(start, end):
         entry_index = index + 1
 
-        if entry_index < next_allowed_entry:
+        if entry_index < next_allowed:
             continue
 
         row = data.iloc[index]
@@ -937,7 +698,7 @@ def collect_segment_trades(data, symbol, start_index, end_index):
         if not is_early_signal(row):
             continue
 
-        result = test_trade(data, index, STOP_PCT)
+        result = test_trade(data, index)
 
         if result is None:
             continue
@@ -946,9 +707,7 @@ def collect_segment_trades(data, symbol, start_index, end_index):
         record.update(result)
         trades.append(record)
 
-        next_allowed_entry = (
-            entry_index + MAX_HOLD_BARS
-        )
+        next_allowed = entry_index + MAX_HOLD_BARS
 
     return trades
 
@@ -962,13 +721,8 @@ def signal_distance(current, historical):
         current["rsi"] - historical["rsi"]
     ) / 12
 
-    current_volume = max(
-        current["volume_ratio"], 0.01
-    )
-
-    historical_volume = max(
-        historical["volume_ratio"], 0.01
-    )
+    current_volume = max(current["volume_ratio"], 0.01)
+    historical_volume = max(historical["volume_ratio"], 0.01)
 
     volume_distance = abs(
         np.log(current_volume / historical_volume)
@@ -980,8 +734,8 @@ def signal_distance(current, historical):
     ) / 1.5
 
     momentum_distance = abs(
-        current["change_15m"] -
-        historical["change_15m"]
+        current["change_pct"] -
+        historical["change_pct"]
     )
 
     return (
@@ -999,12 +753,14 @@ def historical_match(current, history):
     ranked = []
 
     for trade in history:
-        distance = signal_distance(current, trade)
-        ranked.append((distance, trade))
+        ranked.append((
+            signal_distance(current, trade),
+            trade
+        ))
 
     ranked.sort(key=lambda item: item[0])
-
     selected = ranked[:HISTORY_MATCHES]
+
     matches = [item[1] for item in selected]
 
     if not matches:
@@ -1019,13 +775,13 @@ def historical_match(current, history):
     if total_weight <= 0:
         return None
 
-    target_values = np.array([
+    targets = np.array([
         1.0 if item["outcome"] == "TARGET" else 0.0
         for item in matches
     ])
 
     raw_rate = float(
-        np.average(target_values, weights=weights) * 100
+        np.average(targets, weights=weights) * 100
     )
 
     reliability = min(1.0, len(matches) / 40)
@@ -1040,62 +796,37 @@ def historical_match(current, history):
         weights=weights
     ))
 
-    duration = float(np.average(
-        [item["duration"] for item in matches],
-        weights=weights
-    ))
-
-    target_indices = [
-        index for index, item in enumerate(matches)
+    target_items = [
+        item for item in matches
         if item["outcome"] == "TARGET"
     ]
 
-    if target_indices:
-        target_time = float(np.average(
-            [matches[index]["target_time"] for index in target_indices],
-            weights=weights[target_indices]
-        ))
+    if target_items:
+        target_time = float(np.mean([
+            item["target_time"] for item in target_items
+        ]))
     else:
         target_time = None
 
-    def weighted_speed_rate(max_minutes):
-        qualifying_weight = sum(
+    def speed_rate(minutes):
+        weight = sum(
             weights[index]
             for index, item in enumerate(matches)
             if (
                 item["outcome"] == "TARGET"
                 and item["target_time"] is not None
-                and item["target_time"] <= max_minutes
+                and item["target_time"] <= minutes
             )
         )
+        return float(weight / total_weight * 100)
 
-        return float(
-            qualifying_weight / total_weight * 100
-        )
+    within_6h = speed_rate(360)
+    within_12h = speed_rate(720)
+    within_24h = speed_rate(1440)
 
-    within_6h = weighted_speed_rate(360)
-    within_12h = weighted_speed_rate(720)
-    within_24h = weighted_speed_rate(1440)
-
-    quality = (
-        adjusted_rate
-        - max(0, adverse - 0.75) * 8
-    )
-
-    if target_time is not None:
-        quality -= max(0, target_time - 180) / 60 * 1.5
-
-    if (
-        len(matches) >= 30
-        and adjusted_rate >= 35
-        and adverse <= 1.0
-    ):
+    if len(matches) >= 30 and adjusted_rate >= 35 and adverse <= 1.0:
         rating = "A"
-    elif (
-        len(matches) >= 20
-        and adjusted_rate >= 28
-        and adverse <= 1.5
-    ):
+    elif len(matches) >= 20 and adjusted_rate >= 28 and adverse <= 1.5:
         rating = "B"
     else:
         rating = "C"
@@ -1113,54 +844,30 @@ def historical_match(current, history):
     return {
         "rating": rating,
         "matches": len(matches),
-        "raw_rate": raw_rate,
         "adjusted_rate": adjusted_rate,
         "adverse": adverse,
-        "duration": duration,
         "target_time": target_time,
         "within_6h": within_6h,
         "within_12h": within_12h,
         "within_24h": within_24h,
-        "quality": quality,
         "suitability": suitability
     }
 
-
-# ============================================================
-# PERFORMANCE SUMMARIES
-# ============================================================
 
 def summarize_trades(trades, cost_pct):
     if not trades:
         return None
 
-    targets = [
-        item for item in trades
-        if item["outcome"] == "TARGET"
-    ]
+    targets = [x for x in trades if x["outcome"] == "TARGET"]
+    stops = [x for x in trades if x["outcome"] == "STOP"]
+    timeouts = [x for x in trades if x["outcome"] == "TIMEOUT"]
 
-    stops = [
-        item for item in trades
-        if item["outcome"] == "STOP"
-    ]
-
-    timeouts = [
-        item for item in trades
-        if item["outcome"] == "TIMEOUT"
-    ]
+    gross = [x["gross_return"] for x in trades]
+    net = [x - cost_pct for x in gross]
 
     target_times = [
-        item["target_time"]
-        for item in targets
-        if item["target_time"] is not None
-    ]
-
-    gross_returns = [
-        item["gross_return"] for item in trades
-    ]
-
-    net_returns = [
-        value - cost_pct for value in gross_returns
+        x["target_time"] for x in targets
+        if x["target_time"] is not None
     ]
 
     total = len(trades)
@@ -1172,26 +879,13 @@ def summarize_trades(trades, cost_pct):
         "timeouts": len(timeouts),
         "target_rate": len(targets) / total * 100,
         "stop_rate": len(stops) / total * 100,
-        "adverse": float(np.mean([
-            item["adverse"] for item in trades
-        ])),
-        "duration": float(np.mean([
-            item["duration"] for item in trades
-        ])),
-        "gross_average": float(np.mean(gross_returns)),
-        "net_average": float(np.mean(net_returns)),
-        "within_6h": (
-            sum(value <= 360 for value in target_times)
-            / total * 100
-        ),
-        "within_12h": (
-            sum(value <= 720 for value in target_times)
-            / total * 100
-        ),
-        "within_24h": (
-            sum(value <= 1440 for value in target_times)
-            / total * 100
-        )
+        "adverse": float(np.mean([x["adverse"] for x in trades])),
+        "duration": float(np.mean([x["duration"] for x in trades])),
+        "gross_average": float(np.mean(gross)),
+        "net_average": float(np.mean(net)),
+        "within_6h": sum(x <= 360 for x in target_times) / total * 100,
+        "within_12h": sum(x <= 720 for x in target_times) / total * 100,
+        "within_24h": sum(x <= 1440 for x in target_times) / total * 100
     }
 
 
@@ -1199,22 +893,11 @@ def summarize_trades(trades, cost_pct):
 # SIDEBAR
 # ============================================================
 
-st.sidebar.header("BTCC scanner settings")
+st.sidebar.header("Top Hunter 3.1 settings")
 
-st.sidebar.metric(
-    "BTCC eligible contracts",
-    len(BTCC_PAIRS)
-)
-
-scan_mode = st.sidebar.radio(
-    "Markets to scan",
-    [
-        "All matching BTCC pairs",
-        "Top 40 by OKX volume",
-        "Top 60 by OKX volume",
-        "Top 100 by OKX volume"
-    ],
-    index=0
+historical_limit = st.sidebar.slider(
+    "Pairs for historical analysis",
+    10, 40, HISTORICAL_MARKET_LIMIT, 5
 )
 
 cost_pct = st.sidebar.number_input(
@@ -1227,16 +910,20 @@ cost_pct = st.sidebar.number_input(
 )
 
 st.sidebar.caption(
-    "Estimated cost only. Actual BTCC fees, funding "
-    "and execution costs may differ."
+    "Estimated cost only. Actual BTCC fees, funding and "
+    "execution costs may differ."
 )
 
+st.sidebar.write("**Timeframe roles**")
+st.sidebar.write("4h: Major trend")
+st.sidebar.write("1h: Trend confirmation")
+st.sidebar.write("15m: Setup detection")
+st.sidebar.write("5m: Entry timing")
+
 st.sidebar.write("**Trade parameters**")
-st.sidebar.write("Trend timeframe: 1 hour")
-st.sidebar.write("Entry timeframe: 15 minutes")
 st.sidebar.write("Target: 2.0%")
 st.sidebar.write("Stop: 1.0%")
-st.sidebar.write("Maximum hold: 24 hours")
+st.sidebar.write("Maximum historical hold: 24 hours")
 
 run_scan = st.button(
     "🚀 Run Top Hunter 3.1",
@@ -1250,204 +937,137 @@ run_scan = st.button(
 # ============================================================
 
 if run_scan:
-
     try:
-        with st.spinner("Loading OKX markets and matching BTCC contracts..."):
-            markets = get_markets()
+        with st.spinner("Matching BTCC pairs to live OKX contracts..."):
+            markets, unavailable = get_matched_markets()
 
         if not markets:
-            st.error("No eligible OKX USDT markets returned.")
+            st.error("No matched BTCC contracts are currently available.")
             st.stop()
 
-        btcc_lookup = {
-            symbol: btcc_to_okx(symbol)
-            for symbol in BTCC_PAIRS
-        }
-
-        okx_symbols = {
-            market["symbol"] for market in markets
-        }
-
-        matching_btcc = [
-            symbol for symbol, okx_symbol in btcc_lookup.items()
-            if okx_symbol in okx_symbols
-        ]
-
-        unmatched_btcc = [
-            symbol for symbol, okx_symbol in btcc_lookup.items()
-            if okx_symbol not in okx_symbols
-        ]
-
-        matching_okx = [
-            market for market in markets
-            if market["symbol"] in {
-                btcc_lookup[symbol]
-                for symbol in matching_btcc
-            }
-        ]
-
-        # Scan only matched BTCC pairs by default.
-        if scan_mode == "All matching BTCC pairs":
-            selected_markets = matching_okx
-
-        elif scan_mode == "Top 40 by OKX volume":
-            selected_markets = matching_okx[:40]
-
-        elif scan_mode == "Top 60 by OKX volume":
-            selected_markets = matching_okx[:60]
-
-        else:
-            selected_markets = matching_okx[:100]
-
-        # Keep previous watchlist pairs in the scan when available.
-        selected_symbols = {
-            market["symbol"] for market in selected_markets
-        }
-
-        for market in matching_okx:
-            if (
-                market["symbol"] in WATCHLIST
-                and market["symbol"] not in selected_symbols
-            ):
-                selected_markets.append(market)
-                selected_symbols.add(market["symbol"])
-
-        st.subheader("BTCC / OKX market matching")
-
-        columns = st.columns(4)
-
-        columns[0].metric(
-            "BTCC contracts supplied",
-            len(BTCC_ALL)
-        )
-
-        columns[1].metric(
-            "Eligible after exclusions",
-            len(BTCC_PAIRS)
-        )
-
-        columns[2].metric(
-            "Matching OKX pairs",
-            len(matching_btcc)
-        )
-
-        columns[3].metric(
-            "Not matched on OKX",
-            len(unmatched_btcc)
-        )
-
-        match_rows = []
-
-        for market in matching_okx:
-            match_rows.append({
-                "BTCC Pair": market["btcc_symbol"],
-                "OKX Contract": market["symbol"],
-                "OKX 24h Volume": market["volume"],
-                "OKX Price": market["price"]
-            })
-
-        match_df = pd.DataFrame(match_rows)
-
-        if not match_df.empty:
-            st.write("**Matched contracts**")
-            st.dataframe(
-                match_df,
-                use_container_width=True,
-                hide_index=True
-            )
-
-            st.download_button(
-                "Download matched BTCC pairs",
-                match_df.to_csv(index=False),
-                file_name="top_hunter_31_btcc_matches.csv",
-                mime="text/csv"
-            )
-
-        with st.expander(
-            f"BTCC contracts not currently matched on OKX ({len(unmatched_btcc)})"
-        ):
-            st.write(", ".join(unmatched_btcc))
-
-            unmatched_df = pd.DataFrame({
-                "Unmatched BTCC Pair": unmatched_btcc
-            })
-
-            st.download_button(
-                "Download unmatched BTCC pairs",
-                unmatched_df.to_csv(index=False),
-                file_name="top_hunter_31_unmatched_btcc.csv",
-                mime="text/csv"
-            )
-
         st.info(
-            f"Scanning {len(selected_markets)} matched BTCC pairs. "
-            "Both 15-minute and 1-hour data are being checked."
+            f"{len(markets)} matched contracts are available on OKX. "
+            "Checking all four timeframes."
         )
 
         progress = st.progress(0)
         status = st.empty()
 
-        training_history = []
+        setups = []
+        scan_errors = []
+        historical_data = {}
+        market_history = []
         validation_trades = []
-        market_data = {}
-        total_bars = []
-        errors = []
-        short_setups = []
+        training_trades = []
+        usable_count = 0
+        scanned_count = 0
 
-        for number, market in enumerate(selected_markets):
+        historical_symbols = {
+            item["symbol"]
+            for item in markets[:historical_limit]
+        }
+
+        for number, market in enumerate(markets):
             symbol = market["symbol"]
 
             status.write(
-                f"Scanning {symbol} ({number + 1}/{len(selected_markets)})"
+                f"Checking {symbol} ({number + 1}/{len(markets)})"
             )
 
             try:
-                raw_15m = get_candles(symbol, "15m", 4)
-
-                if len(raw_15m) < 250:
-                    errors.append(
-                        f"{symbol}: insufficient 15m history"
-                    )
-                    continue
-
-                raw_1h = get_candles(symbol, "1H", 1)
-
-                if len(raw_1h) < 60:
-                    errors.append(
-                        f"{symbol}: insufficient 1h history"
-                    )
-                    continue
-
-                data = add_indicators(raw_15m)
-                data = add_hourly_context(data, raw_1h)
-
-                if len(data) < 250:
-                    continue
-
-                market_data[symbol] = data
-                total_bars.append(len(data))
-
-                split = int(
-                    len(data) * TRAINING_SPLIT
+                # Four timeframe data sets.
+                raw_5m = get_candles(
+                    symbol, "5m", limit=120
                 )
 
-                training_history.extend(
-                    collect_segment_trades(
-                        data, symbol, 25, split
-                    )
+                raw_15m = get_candles(
+                    symbol, "15m", limit=300
                 )
 
-                validation_trades.extend(
-                    collect_segment_trades(
-                        data, symbol, split, len(data)
-                    )
+                raw_1h = get_candles(
+                    symbol, "1H", limit=120
                 )
 
-                latest = data.iloc[-1]
+                raw_4h = get_candles(
+                    symbol, "4H", limit=120
+                )
 
-                if pd.isna(latest.get("hour_weak")):
+                if (
+                    len(raw_5m) < 30
+                    or len(raw_15m) < 60
+                    or len(raw_1h) < 55
+                    or len(raw_4h) < 55
+                ):
+                    scan_errors.append(
+                        f"{symbol}: insufficient timeframe history"
+                    )
                     continue
 
+                data_15m = add_indicators(raw_15m)
+
+                state_1h = get_timeframe_state(raw_1h)
+                state_4h = get_timeframe_state(raw_4h)
+
+                if state_1h is None or state_4h is None:
+                    scan_errors.append(
+                        f"{symbol}: timeframe indicators unavailable"
+                    )
+                    continue
+
+                latest = data_15m.iloc[-1]
+
+                required = [
+                    "previous_high", "previous_low",
+                    "resistance_gap", "rsi",
+                    "ema9", "ema21"
+                ]
+
+                if any(pd.isna(latest.get(x)) for x in required):
+                    continue
+
+                scanned_count += 1
+                usable_count += 1
+
+                # Historical baseline: deeper 15m history
+                # only for the selected highest-volume pairs.
+                if symbol in historical_symbols:
+                    historical_15m = get_candles(
+                        symbol,
+                        "15m",
+                        limit=300,
+                        history_pages=4
+                    )
+
+                    if len(historical_15m) >= 400:
+                        historical_15m = add_indicators(
+                            historical_15m
+                        )
+
+                        historical_data[symbol] = historical_15m
+
+                        split = int(
+                            len(historical_15m) * TRAINING_SPLIT
+                        )
+
+                        training_trades.extend(
+                            collect_segment_trades(
+                                historical_15m,
+                                symbol,
+                                25,
+                                split
+                            )
+                        )
+
+                        validation_trades.extend(
+                            collect_segment_trades(
+                                historical_15m,
+                                symbol,
+                                split,
+                                len(historical_15m)
+                            )
+                        )
+
+                # 5m trigger is evaluated against each 15m setup.
                 setup_types = []
 
                 if find_breakdown(latest):
@@ -1455,7 +1075,6 @@ if run_scan:
 
                 if find_resistance_rejection(latest):
                     setup_types.append("RESISTANCE")
-
                 elif find_resistance_approach(latest):
                     setup_types.append("RESISTANCE")
 
@@ -1468,16 +1087,30 @@ if run_scan:
                     if setup is None:
                         continue
 
-                    confidence = setup_confidence(
-                        latest,
+                    trigger = five_minute_trigger(
+                        raw_5m,
                         setup_type
                     )
 
-                    candidate = {
+                    confidence = confidence_score(
+                        latest,
+                        state_1h,
+                        state_4h,
+                        trigger,
+                        setup_type
+                    )
+
+                    status_text = setup["status"]
+
+                    if not trigger["confirmed"]:
+                        status_text = "WAIT FOR 5m CONFIRMATION"
+                    elif status_text == "ENTRY ZONE":
+                        status_text = "ENTRY ZONE + 5m CONFIRMED"
+
+                    setups.append({
                         "Pair": symbol,
-                        "BTCC Pair": market["btcc_symbol"],
                         "Setup": setup_type,
-                        "Status": setup["status"],
+                        "Status": status_text,
                         "Confidence": confidence,
                         "Current Price": setup["current"],
                         "Entry Low": setup["entry_low"],
@@ -1487,62 +1120,100 @@ if run_scan:
                         "Target": setup["target"],
                         "Distance to Entry %": setup["distance"],
                         "Risk/Reward": setup["risk_reward"],
-                        "RSI": float(latest["rsi"]),
-                        "Volume Ratio": float(latest["volume_ratio"]),
-                        "1h Bearish": bool(latest["hour_bearish"]),
-                        "24h Volume": market["volume"]
-                    }
+                        "4h Trend": (
+                            "BEARISH" if state_4h["bearish"]
+                            else "WEAK" if state_4h["weak"]
+                            else "BULLISH"
+                        ),
+                        "1h Trend": (
+                            "BEARISH" if state_1h["bearish"]
+                            else "WEAK" if state_1h["weak"]
+                            else "BULLISH"
+                        ),
+                        "5m Trigger": trigger["description"],
+                        "5m RSI": trigger["rsi"],
+                        "5m Volume Ratio": trigger["volume_ratio"],
+                        "15m RSI": float(latest["rsi"]),
+                        "15m Volume Ratio": float(latest["volume_ratio"]),
+                        "24h OKX Volume": market["volume"]
+                    })
 
-                    short_setups.append(candidate)
+                # Keep the original 2.9 early-short comparison.
+                if symbol in historical_data and is_early_signal(latest):
+                    current = feature_record(latest, symbol)
+                    match = historical_match(
+                        current,
+                        training_trades
+                    )
+
+                    if match:
+                        current.update(match)
+                        market_history.append(current)
 
             except Exception as error:
-                errors.append(
+                scan_errors.append(
                     f"{symbol}: {str(error)[:120]}"
                 )
 
             progress.progress(
-                (number + 1) / len(selected_markets)
+                (number + 1) / len(markets)
             )
 
+            # Small pause to be courteous to the public API.
+            time.sleep(0.05)
+
         progress.progress(1.0)
-        status.success("Scan complete.")
+        status.success("BTCC pair scan complete.")
 
         # ====================================================
-        # DATA QUALITY
+        # PAIR COVERAGE
         # ====================================================
 
-        st.subheader("Historical data quality")
+        st.subheader("BTCC pair coverage")
 
         columns = st.columns(4)
 
         columns[0].metric(
-            "Markets with data",
-            len(total_bars)
+            "BTCC pairs supplied",
+            len(BTCC_CONTRACTS)
         )
 
         columns[1].metric(
-            "Average 15m candles",
-            f"{np.mean(total_bars):.0f}" if total_bars else "N/A"
+            "Live OKX matches",
+            len(markets)
         )
 
         columns[2].metric(
-            "Training trades",
-            len(training_history)
+            "Successfully scanned",
+            scanned_count
         )
 
         columns[3].metric(
-            "Validation trades",
-            len(validation_trades)
+            "Unavailable / issues",
+            len(unavailable) + len(scan_errors)
         )
 
+        if unavailable:
+            with st.expander(
+                f"BTCC pairs without a live OKX match ({len(unavailable)})"
+            ):
+                st.write(", ".join(unavailable))
+
+        if scan_errors:
+            with st.expander(
+                f"Pairs with scanning issues ({len(scan_errors)})"
+            ):
+                for issue in scan_errors:
+                    st.write(issue)
+
         # ====================================================
-        # SHORT ENTRY OPPORTUNITIES
+        # SHORT-ENTRY OPPORTUNITIES
         # ====================================================
 
-        st.subheader("🎯 BTCC short-entry opportunities")
+        st.subheader("🎯 Four-timeframe short opportunities")
 
-        if short_setups:
-            setup_df = pd.DataFrame(short_setups)
+        if setups:
+            setup_df = pd.DataFrame(setups)
 
             setup_df = setup_df.sort_values(
                 ["Confidence", "Distance to Entry %"],
@@ -1551,22 +1222,24 @@ if run_scan:
 
             display_df = setup_df.copy()
 
-            price_columns = [
+            for column in [
                 "Current Price", "Entry Low", "Ideal Entry",
                 "Entry High", "Stop", "Target"
-            ]
-
-            for column in price_columns:
+            ]:
                 display_df[column] = display_df[column].map(
                     lambda value: f"{value:.8g}"
                 )
 
             for column in [
                 "Confidence", "Distance to Entry %",
-                "RSI", "Volume Ratio"
+                "5m RSI", "5m Volume Ratio",
+                "15m RSI", "15m Volume Ratio"
             ]:
                 display_df[column] = display_df[column].map(
-                    lambda value: round(float(value), 2)
+                    lambda value: (
+                        round(float(value), 2)
+                        if pd.notna(value) else "N/A"
+                    )
                 )
 
             st.dataframe(
@@ -1576,39 +1249,37 @@ if run_scan:
             )
 
             st.download_button(
-                "Download short-entry setups CSV",
+                "Download 3.1 short setups CSV",
                 setup_df.to_csv(index=False),
                 file_name="top_hunter_31_short_setups.csv",
                 mime="text/csv"
             )
 
-            breakdown_count = sum(
-                item["Setup"] == "BREAKDOWN"
-                for item in short_setups
-            )
-
-            resistance_count = sum(
-                item["Setup"] == "RESISTANCE"
-                for item in short_setups
-            )
-
-            columns = st.columns(2)
+            columns = st.columns(3)
 
             columns[0].metric(
                 "Breakdown setups",
-                breakdown_count
+                sum(x["Setup"] == "BREAKDOWN" for x in setups)
             )
 
             columns[1].metric(
                 "Resistance setups",
-                resistance_count
+                sum(x["Setup"] == "RESISTANCE" for x in setups)
             )
 
-            st.subheader("Entry details")
+            columns[2].metric(
+                "5m confirmed",
+                sum(
+                    "CONFIRMED" in x["Status"]
+                    for x in setups
+                )
+            )
 
-            for item in setup_df.head(8).to_dict("records"):
+            st.subheader("Detailed entry levels")
+
+            for item in setup_df.head(12).to_dict("records"):
                 with st.expander(
-                    f"{item['BTCC Pair']} — {item['Setup']} — "
+                    f"{item['Pair']} — {item['Setup']} — "
                     f"{item['Status']}"
                 ):
                     columns = st.columns(3)
@@ -1624,7 +1295,7 @@ if run_scan:
                     )
 
                     columns[2].metric(
-                        "Confidence score",
+                        "Confidence ranking",
                         f"{item['Confidence']}/100"
                     )
 
@@ -1635,7 +1306,7 @@ if run_scan:
                     )
 
                     st.write(
-                        f"**Stop loss:** {item['Stop']:.8g}"
+                        f"**Stop:** {item['Stop']:.8g}"
                     )
 
                     st.write(
@@ -1643,13 +1314,17 @@ if run_scan:
                     )
 
                     st.write(
-                        f"**Distance to entry:** "
-                        f"{item['Distance to Entry %']:.2f}%"
+                        f"**4h trend:** {item['4h Trend']} | "
+                        f"**1h trend:** {item['1h Trend']}"
                     )
 
                     st.write(
-                        f"**Risk/reward:** "
-                        f"1:{item['Risk/Reward']:.1f}"
+                        f"**5m trigger:** {item['5m Trigger']}"
+                    )
+
+                    st.write(
+                        f"**Distance to entry:** "
+                        f"{item['Distance to Entry %']:.2f}%"
                     )
 
         else:
@@ -1659,46 +1334,21 @@ if run_scan:
             )
 
         # ====================================================
-        # ORIGINAL HISTORICAL CANDIDATE COMPARISON
+        # HISTORICAL CANDIDATE COMPARISON
         # ====================================================
 
-        st.subheader("Original early-short historical comparison")
+        st.subheader("Historical early-short comparison")
 
-        final_candidates = []
-
-        for symbol, data in market_data.items():
-            latest = data.iloc[-1]
-
-            if not is_early_signal(latest):
-                continue
-
-            candidate = {
-                **feature_record(latest, symbol),
-                "price": float(latest["close"]),
-                "entry_score": get_entry_score(latest)
-            }
-
-            match = historical_match(
-                candidate,
-                training_history
+        if market_history:
+            market_history.sort(
+                key=lambda x: x["suitability"],
+                reverse=True
             )
 
-            if match is None:
-                continue
+            rows = []
 
-            candidate.update(match)
-            final_candidates.append(candidate)
-
-        final_candidates.sort(
-            key=lambda item: item["suitability"],
-            reverse=True
-        )
-
-        if final_candidates:
-            candidate_rows = []
-
-            for item in final_candidates:
-                candidate_rows.append({
+            for item in market_history:
+                rows.append({
                     "Pair": item["symbol"],
                     "Rating": item["rating"],
                     "Suitability": round(item["suitability"], 1),
@@ -1715,31 +1365,32 @@ if run_scan:
                     )
                 })
 
-            candidate_df = pd.DataFrame(candidate_rows)
+            history_df = pd.DataFrame(rows)
 
             st.dataframe(
-                candidate_df,
+                history_df,
                 use_container_width=True,
                 hide_index=True
             )
 
             st.download_button(
-                "Download historical candidates CSV",
-                candidate_df.to_csv(index=False),
+                "Download historical comparison CSV",
+                history_df.to_csv(index=False),
                 file_name="top_hunter_31_historical_candidates.csv",
                 mime="text/csv"
             )
 
         else:
             st.info(
-                "No original early-short signals found in this scan."
+                "No current historical comparison candidates "
+                "were available."
             )
 
         # ====================================================
         # INDEPENDENT VALIDATION
         # ====================================================
 
-        st.subheader("Independent validation — original strategy")
+        st.subheader("Independent validation — original baseline")
 
         validation = summarize_trades(
             validation_trades,
@@ -1750,7 +1401,7 @@ if run_scan:
             columns = st.columns(4)
 
             columns[0].metric(
-                "Trades",
+                "Validation trades",
                 validation["trades"]
             )
 
@@ -1791,40 +1442,14 @@ if run_scan:
                 f"{validation['net_average']:+.3f}%"
             )
 
-            speed_df = pd.DataFrame([
-                {
-                    "Target window": "Within 6 hours",
-                    "Percentage": round(validation["within_6h"], 1)
-                },
-                {
-                    "Target window": "Within 12 hours",
-                    "Percentage": round(validation["within_12h"], 1)
-                },
-                {
-                    "Target window": "Within 24 hours",
-                    "Percentage": round(validation["within_24h"], 1)
-                }
-            ])
-
-            st.write("**Original strategy target speed**")
-
-            st.dataframe(
-                speed_df,
-                use_container_width=True,
-                hide_index=True
-            )
-
             if validation["trades"] < 50:
                 st.warning(
                     "Small validation sample. Results are preliminary."
                 )
-            elif validation["trades"] < 100:
-                st.info(
-                    "Validation sample is useful but needs more trades."
-                )
             else:
                 st.info(
-                    "Independent baseline validation is available."
+                    "This is the original 15m baseline validation. "
+                    "It does not validate the new 5m entry trigger."
                 )
 
         else:
@@ -1836,10 +1461,10 @@ if run_scan:
         # TRAINING SUMMARY
         # ====================================================
 
-        st.subheader("Training results")
+        st.subheader("Historical training summary")
 
         training = summarize_trades(
-            training_history,
+            training_trades,
             cost_pct
         )
 
@@ -1867,52 +1492,46 @@ if run_scan:
             )
 
         # ====================================================
-        # NOTES AND ERRORS
+        # IMPORTANT NOTES
         # ====================================================
 
         st.caption(
-            "Top Hunter 3.1 uses OKX prices and candles as a proxy "
-            "for BTCC markets. Matched contract names do not guarantee "
-            "identical prices, liquidity, spreads or execution. "
-            "Entry zones are estimates, not guaranteed fills. "
-            "Confidence is a ranking score, not a probability. "
-            "The original historical validation uses next-candle "
-            "market entries and does NOT validate the new retest or "
-            "resistance entry prices. Historical results do not "
-            "include actual BTCC funding, slippage or execution "
-            "differences. Hourly context is aligned only after "
-            "completed hourly candles."
+            "Top Hunter 3.1 scans mapped BTCC pairs using OKX "
+            "USDT perpetual market data. 4h and 1h provide trend "
+            "context, 15m identifies setups and 5m checks entry "
+            "timing. Confidence is a ranking score, not a "
+            "probability. Entry zones are estimates, not guaranteed "
+            "fills or trade instructions. The historical baseline "
+            "uses next-candle 15m market entries and does not "
+            "validate the new four-timeframe entry method. Dedicated "
+            "entry-price backtesting is still required. Historical "
+            "simulation uses stop-first assumptions when stop and "
+            "target are touched in the same candle. Estimated costs "
+            "do not fully model funding, slippage, market impact or "
+            "actual BTCC execution."
         )
-
-        if errors:
-            with st.expander(
-                f"Markets with data or scanning issues ({len(errors)})"
-            ):
-                for error in errors:
-                    st.write(error)
 
     except Exception as error:
         st.error(f"Scanner error: {str(error)}")
 
 else:
     st.info(
-        "Choose your BTCC scan coverage and estimated round-trip "
-        "cost, then press Run Top Hunter 3.1."
+        "Press Run Top Hunter 3.1 to scan your matched BTCC pairs "
+        "across all four timeframes."
     )
 
     st.markdown(
         """
-        **Version 3.1 features**
+        **Top Hunter 3.1 features**
 
-        - BTCC contract matching against OKX USDT perpetuals
-        - All matching BTCC pairs scanned by default
-        - Unmatched BTCC contracts reported separately
-        - Breakdown Hunter for emerging downward moves
-        - Resistance Hunter for bearish rejection opportunities
+        - Prioritizes mapped BTCC pairs
+        - Checks live OKX contract availability
+        - 4-hour major trend
         - 1-hour trend confirmation
-        - 15-minute entry detection
+        - 15-minute breakdown and resistance setups
+        - 5-minute entry timing confirmation
         - Estimated entry zone, stop and target
-        - Confidence ranking for short setups
-        - Original historical matching and validation retained
+        - Historical 15-minute baseline retained
+        - CSV exports for opportunities and historical candidates
         """
     )
