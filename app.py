@@ -5,13 +5,13 @@ import pandas as pd
 import streamlit as st
 
 # ============================================================
-# TOP HUNTER 3.4 — BREAKDOWN + TOPPING HUNTER
-# 15m breakdowns + 15m/4h topping detection
-# No 5m retest dependency
+# TOP HUNTER 3.4.1 — BREAKDOWN + TOPPING HUNTER
+# 15m breakdowns + 15m/4h topping detection + live 5m retest check
+# 5m is a live entry-timing aid only; no 5m historical simulation
 # ============================================================
 
 st.set_page_config(
-    page_title="Top Hunter 3.4",
+    page_title="Top Hunter 3.4.1",
     page_icon="🎯",
     layout="wide"
 )
@@ -58,11 +58,11 @@ NFLX META AVGO PLTR COST HYUNDAI ASML
 BTCC_CONTRACTS = [base + "-USDT-SWAP" for base in BTCC_BASES]
 
 session = requests.Session()
-session.headers.update({"User-Agent": "TopHunter/3.4"})
+session.headers.update({"User-Agent": "TopHunter/3.4.1"})
 
-st.title("🎯 Top Hunter 3.4 — Breakdown + Topping Hunter")
+st.title("🎯 Top Hunter 3.4.1 — Breakdown + Topping Hunter")
 st.caption(
-    "BTCC-matched OKX pairs | 15m breakdowns | 15m + 4h topping/rollover detection"
+    "BTCC-matched OKX pairs | 15m breakdowns | 15m + 4h topping | live 5m retest confirmation"
 )
 
 
@@ -565,6 +565,80 @@ def evaluate_topping_setup(raw_15m, raw_4h):
             "resistance_4h":high4,"gap_4h":gap4,"reasons":"; ".join(reasons)}
 
 # ============================================================
+# LIVE 5m RETEST / ENTRY-TIMING CHECK (NO HISTORICAL SIMULATION)
+# ============================================================
+
+def evaluate_live_5m_retest(raw_5m, level):
+    """Check current completed 5m candles for break -> retest -> rejection.
+
+    This is displayed as live confirmation/context only. It never changes the
+    15m/4h grade and is not included in any historical simulation.
+    """
+    result = {
+        "status": "5m DATA UNAVAILABLE", "detail": "Could not retrieve enough completed 5m candles",
+        "retest_confirmed": False, "last_price": None
+    }
+    if raw_5m is None or raw_5m.empty or len(raw_5m) < 30 or level is None:
+        return result
+    try:
+        level = float(level)
+        if level <= 0:
+            return result
+        data = add_indicators(raw_5m).reset_index(drop=True)
+        data = data.tail(48).reset_index(drop=True)
+        last = data.iloc[-1]
+        result["last_price"] = float(last["close"])
+
+        # Locate the most recent completed 5m close below the trigger/support.
+        broken = [i for i in range(max(0, len(data)-25), len(data)-1)
+                  if float(data.iloc[i]["close"]) < level]
+        if not broken:
+            if float(last["close"]) < level:
+                result.update(status="5m BREAK BELOW LEVEL", detail="Price is below the level; waiting for a retest/rejection candle")
+            else:
+                result.update(status="NO FRESH 5m BREAK", detail="No recent completed 5m close below the trigger/support")
+            return result
+
+        break_idx = broken[-1]
+        after = data.iloc[break_idx+1:].reset_index(drop=True)
+        if after.empty:
+            result.update(status="5m BREAK — RETEST PENDING", detail="Break detected; waiting for price to retest the level")
+            return result
+
+        # Find the latest candle that trades back near the broken level.
+        touched = []
+        for i, candle in after.iterrows():
+            high = float(candle["high"])
+            close = float(candle["close"])
+            if high >= level * (1 - 0.0035) and close <= level * (1 + 0.0035):
+                touched.append(i)
+        if not touched:
+            result.update(status="5m BREAK — RETEST PENDING", detail="Break detected, but price has not retested within 0.35% of the level")
+            return result
+
+        touch_idx = touched[-1]
+        rejection = after.iloc[touch_idx]
+        bearish = float(rejection["close"]) < float(rejection["open"])
+        below_level = float(rejection["close"]) <= level * (1 - 0.0005)
+        ema_bearish = (pd.notna(rejection.get("ema9")) and pd.notna(rejection.get("ema21"))
+                        and float(rejection["ema9"]) < float(rejection["ema21"])
+                        and float(rejection["close"]) < float(rejection["ema9"]))
+        volume_ok = pd.notna(rejection.get("volume_ratio")) and float(rejection["volume_ratio"]) >= 0.75
+        if bearish and below_level and ema_bearish and volume_ok:
+            result.update(status="5m RETEST CONFIRMED", detail="Break → retest → bearish rejection; 5m momentum and volume agree", retest_confirmed=True)
+            return result
+
+        if float(last["close"]) > level * (1 + 0.0035):
+            result.update(status="5m LEVEL RECLAIMED", detail="Price closed more than 0.35% above the broken level; retest is invalidated")
+        else:
+            result.update(status="5m RETEST SEEN — NOT CONFIRMED", detail="Price retested the level, but bearish close / EMA / volume confirmation is incomplete")
+        return result
+    except Exception as exc:
+        result.update(status="5m CHECK ERROR", detail=str(exc)[:140])
+        return result
+
+
+# ============================================================
 # ORIGINAL 15m HISTORICAL BASELINE — RETAINED FOR COMPARISON
 # ============================================================
 
@@ -882,7 +956,7 @@ def show_summary(title, summary):
 # SIDEBAR
 # ============================================================
 
-st.sidebar.header("Top Hunter 3.4 settings")
+st.sidebar.header("Top Hunter 3.4.1 settings")
 historical_limit = st.sidebar.slider("Pairs for historical analysis", 10, 40, HISTORICAL_MARKET_LIMIT, 5)
 cost_pct = st.sidebar.number_input("Estimated round-trip cost (%)", min_value=0.0, max_value=1.0, value=0.10, step=0.01, format="%.2f")
 st.sidebar.caption("Estimated cost only. Actual BTCC fees, funding, slippage and execution costs may differ.")
@@ -890,12 +964,13 @@ st.sidebar.write("**Timeframe roles**")
 st.sidebar.write("4h: swing-high context, topping/exhaustion and breakdown support room")
 st.sidebar.write("1h: trend confirmation for breakdown grades")
 st.sidebar.write("15m: breakdowns + topping/rollover trigger")
+st.sidebar.write("5m: live break/retest/rejection check for candidates only")
 st.sidebar.write("**Trade parameters**")
 st.sidebar.write(f"Target: {TARGET_PCT:.1f}% | Maximum stop: {STOP_PCT:.1f}%")
 st.sidebar.write("**Entry discipline**")
-st.sidebar.write("A/A+ breakdowns require bearish 1h + 4h, clear downside room and volume/close quality. Topping A/A+ require a 15m rollover trigger plus 4h topping context.")
+st.sidebar.write("A/A+ breakdowns require bearish 1h + 4h, clear downside room and volume/close quality. Topping A/A+ require a 15m rollover trigger plus 4h topping context. The 5m retest is displayed as extra live confirmation, not a grade gate.")
 st.sidebar.write("B = watch only. Grades are rule-based scores, not win probabilities.")
-run_scan = st.button("🚀 Run Top Hunter 3.4", type="primary", use_container_width=True)
+run_scan = st.button("🚀 Run Top Hunter 3.4.1", type="primary", use_container_width=True)
 
 
 # ============================================================
@@ -909,9 +984,9 @@ if run_scan:
         if not markets:
             st.error("No matched BTCC contracts are currently available.")
             st.stop()
-        st.info(f"{len(markets)} matched contracts are available on OKX. Scanning 15m, 1h and 4h candles.")
+        st.info(f"{len(markets)} matched contracts are available on OKX. Scanning 15m, 1h and 4h candles; 5m checks run only for detected candidates.")
         progress=st.progress(0); status=st.empty()
-        breakdown_setups=[]; topping_setups=[]; scan_errors=[]; market_history=[]
+        breakdown_setups=[]; topping_setups=[]; scan_errors=[]; market_history=[]; live_5m_data_cache={}
         training_trades=[]; validation_trades=[]; scanned_count=0
         historical_symbols={item["symbol"] for item in markets[:historical_limit]}
 
@@ -949,6 +1024,9 @@ if run_scan:
                 if find_breakdown(latest):
                     trade=calculate_breakdown_trade(latest)
                     if trade:
+                        if symbol not in live_5m_data_cache:
+                            live_5m_data_cache[symbol]=get_candles(symbol,"5m",limit=120)
+                        five=evaluate_live_5m_retest(live_5m_data_cache[symbol],trade["support"])
                         grade=classify_breakdown(latest,state_1h,state_4h,downside)
                         confidence=confidence_score(latest,state_1h,state_4h,downside)
                         eligible=(grade in ["A","A+"] and not downside["bottom_warning"] and downside["room_pct"]>=A_MIN_DOWNSIDE_ROOM and trade["risk_reward"]>=1.5)
@@ -963,11 +1041,14 @@ if run_scan:
                             "4h Trend":"BEARISH" if state_4h["bearish"] else "WEAK" if state_4h["weak"] else "BULLISH",
                             "1h Trend":"BEARISH" if state_1h["bearish"] else "WEAK" if state_1h["weak"] else "BULLISH",
                             "15m RSI":float(latest["rsi"]),"15m Volume Ratio":float(latest["volume_ratio"]),
-                            "15m Close Position":close_position_value(latest),"24h OKX Volume":market["volume"]})
+                            "15m Close Position":close_position_value(latest),"5m Retest":five["status"],"5m Detail":five["detail"],"24h OKX Volume":market["volume"]})
 
                 top=evaluate_topping_setup(raw_15m,raw_4h)
                 if top["grade"] in ["A+","A","B"]:
-                    topping_setups.append({"Pair":symbol,"Grade":top["grade"],"Score":top["score"],"Status":top["status"],
+                    if symbol not in live_5m_data_cache:
+                        live_5m_data_cache[symbol]=get_candles(symbol,"5m",limit=120)
+                    five=evaluate_live_5m_retest(live_5m_data_cache[symbol],top["trigger"])
+                    topping_setups.append({"Pair":symbol,"Grade":top["grade"],"Score":top["score"],"Status":top["status"],"5m Retest":five["status"],"5m Detail":five["detail"],
                         "Current Price":top["price"],"Entry Trigger":top["trigger"],"Ideal Entry":top["entry"],"Stop":top["stop"],
                         "Target":top["target"],"Risk %":top.get("risk"),"Risk/Reward":top.get("rr"),"15m Score":top["s15"],
                         "4h Score":top["s4"],"4h Resistance":top.get("resistance_4h"),"Distance to 4h High %":top.get("gap_4h"),
@@ -982,7 +1063,7 @@ if run_scan:
                 scan_errors.append(f"{symbol}: {str(error)[:120]}")
             progress.progress((number+1)/len(markets)); time.sleep(0.05)
 
-        progress.progress(1.0); status.success("Top Hunter 3.4 scan complete.")
+        progress.progress(1.0); status.success("Top Hunter 3.4.1 scan complete.")
         st.subheader("BTCC pair coverage")
         cols=st.columns(4); cols[0].metric("BTCC pairs supplied",len(BTCC_CONTRACTS)); cols[1].metric("Live OKX matches",len(markets)); cols[2].metric("Successfully scanned",scanned_count); cols[3].metric("Unavailable / issues",len(unavailable)+len(scan_errors))
         if unavailable:
@@ -991,7 +1072,7 @@ if run_scan:
             with st.expander(f"Pairs with scanning issues ({len(scan_errors)})"):
                 for issue in scan_errors: st.write(issue)
 
-        st.subheader("🎯 15m breakdown opportunities")
+        st.subheader("🎯 15m breakdown opportunities + live 5m retest check")
         if breakdown_setups:
             df=pd.DataFrame(breakdown_setups); order={"A+":0,"A":1,"B":2,"C":3}
             df["_order"]=df["Grade"].map(order).fillna(5); df=df.sort_values(["_order","Confidence Score"],ascending=[True,False]).drop(columns=["_order"])
@@ -1002,7 +1083,7 @@ if run_scan:
             cols=st.columns(4); cols[0].metric("A+ setups",sum(x["Grade"]=="A+" for x in breakdown_setups)); cols[1].metric("A setups",sum(x["Grade"]=="A" for x in breakdown_setups)); cols[2].metric("B / monitor",sum(x["Grade"]=="B" for x in breakdown_setups)); cols[3].metric("Eligible",sum(x["Eligible"]=="YES" for x in breakdown_setups))
         else: st.info("No 15m breakdown setups met the current rules.")
 
-        st.subheader("🏔️ 15m + 4h topping / rollover opportunities")
+        st.subheader("🏔️ 15m + 4h topping / rollover opportunities + live 5m retest check")
         if topping_setups:
             topdf=pd.DataFrame(topping_setups); rank={"A+":0,"A":1,"B":2}
             topdf["_order"]=topdf["Grade"].map(rank).fillna(5); topdf=topdf.sort_values(["_order","Score"],ascending=[True,False]).drop(columns=["_order"])
@@ -1030,19 +1111,20 @@ if run_scan:
         st.subheader("Original 15m baseline validation")
         validation=summarize_trades(validation_trades,cost_pct); show_summary("15m next-candle market-entry baseline",validation)
         if validation: st.caption("This is the original early-short baseline only; it does not validate the new topping detector.")
-        st.caption("Top Hunter 3.4 uses OKX public USDT perpetual data matched to the BTCC contract list. Breakdown and topping engines are separate. Topping scores combine 15m exhaustion/rejection with 4h swing-high and momentum context. B means watch only; A/A+ require a confirmed 15m rollover trigger. Scores are rule-based rankings, not win probabilities. Historical baseline results do not validate the new topping engine. Paper-test and log signals before copy-trading; actual fees, funding, slippage and execution can materially change results.")
+        st.caption("Top Hunter 3.4.1 uses OKX public USDT perpetual data matched to the BTCC contract list. Breakdown and topping engines are separate. The live 5m check looks for break → retest → bearish rejection and is shown as extra entry-timing context; it does not change the 15m/4h grade. No 5m historical simulation is run. Scores are rule-based rankings, not win probabilities. Historical 15m baseline results do not validate the new topping detector. Paper-test and log signals before copy-trading; actual fees, funding, slippage and execution can materially change results.")
     except Exception as error:
         st.error(f"Scanner error: {str(error)}")
 else:
-    st.info("Press Run Top Hunter 3.4 to scan your BTCC-matched OKX pairs for 15m breakdowns and 15m + 4h topping setups.")
+    st.info("Press Run Top Hunter 3.4.1 to scan your BTCC-matched OKX pairs for 15m breakdowns, 15m + 4h topping setups and live 5m retest confirmation on candidates.")
     st.markdown("""
-    **Top Hunter 3.4 — Breakdown + Topping Hunter**
+    **Top Hunter 3.4.1 — Breakdown + Topping Hunter**
     - BTCC-matched OKX USDT perpetual contracts; no Binance or Bybit data
     - Existing 15m breakdown detector retained, with 1h/4h confirmation and downside-room filters
     - New combined 15m + 4h swing-high / exhaustion / rollover detector
     - Separate A+, A and B topping grades; B is watch-only until a 15m low breaks
     - Entry trigger, stop and 2% target levels shown for topping candidates
-    - 5m retest engine and its historical simulation removed
+    - Live 5m break/retest/rejection check shown for detected candidates; does not gate grades
+    - No 5m historical retest simulation or report
     - Original 15m historical baseline retained for context only
     - CSV exports for breakdowns, topping candidates and historical comparisons
     """)
