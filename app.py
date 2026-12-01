@@ -5,13 +5,13 @@ import pandas as pd
 import streamlit as st
 
 # ============================================================
-# TOP HUNTER 3.4.1 — BREAKDOWN + TOPPING HUNTER
+# TOP HUNTER 3.5 — BREAKDOWN + TOPPING + SPIKE HUNTER
 # 15m breakdowns + 15m/4h topping detection + live 5m retest check
 # 5m is a live entry-timing aid only; no 5m historical simulation
 # ============================================================
 
 st.set_page_config(
-    page_title="Top Hunter 3.4.1",
+    page_title="Top Hunter 3.5",
     page_icon="🎯",
     layout="wide"
 )
@@ -58,11 +58,11 @@ NFLX META AVGO PLTR COST HYUNDAI ASML
 BTCC_CONTRACTS = [base + "-USDT-SWAP" for base in BTCC_BASES]
 
 session = requests.Session()
-session.headers.update({"User-Agent": "TopHunter/3.4.1"})
+session.headers.update({"User-Agent": "TopHunter/3.5"})
 
-st.title("🎯 Top Hunter 3.4.1 — Breakdown + Topping Hunter")
+st.title("🎯 Top Hunter 3.5 — Breakdown + Topping + Spike Hunter")
 st.caption(
-    "BTCC-matched OKX pairs | 15m breakdowns | 15m + 4h topping | live 5m retest confirmation"
+    "BTCC-matched OKX pairs | breakdowns | topping detection | 10%+/20%+ spike exhaustion | live 5m retest confirmation"
 )
 
 
@@ -564,6 +564,117 @@ def evaluate_topping_setup(raw_15m, raw_4h):
             "s15":s15,"s4":s4,"risk":risk,"rr":rr,
             "resistance_4h":high4,"gap_4h":gap4,"reasons":"; ".join(reasons)}
 
+
+# ============================================================
+# SPIKE HUNTER — 24H PUMP + PEAK / EXHAUSTION DETECTOR
+# ============================================================
+
+def evaluate_spike_setup(raw_15m, raw_4h):
+    """Detect a 10%+ 24h rally and rank signs of a possible peak.
+
+    20%+ rallies receive priority. A large gain alone is never a short signal:
+    the score requires evidence of exhaustion/rollover, and 5m confirmation is
+    displayed separately as live entry-timing context.
+    """
+    out = {
+        "detected": False, "grade": "—", "score": 0, "status": "NO SPIKE",
+        "gain_24h": None, "range_gain_24h": None, "peak_pullback": None,
+        "peak_price": None, "current_price": None, "trigger": None,
+        "stop": None, "target": None, "risk": None, "rr": None,
+        "reasons": ""
+    }
+    if raw_15m is None or raw_4h is None or len(raw_15m) < 100 or len(raw_4h) < 35:
+        return out
+
+    d15 = add_indicators(raw_15m).reset_index(drop=True)
+    d4 = add_indicators(raw_4h).reset_index(drop=True)
+    # Use 96 completed 15m candles (approximately 24h); compare close to close.
+    window = d15.iloc[-97:]
+    start_close = float(window.iloc[0]["close"])
+    current = d15.iloc[-1]
+    price = float(current["close"])
+    if start_close <= 0 or price <= 0:
+        return out
+    gain = (price / start_close - 1.0) * 100.0
+    low_24h = float(window["low"].min())
+    high_24h = float(window["high"].max())
+    range_gain = (high_24h / low_24h - 1.0) * 100.0 if low_24h > 0 else 0.0
+    # The close-to-close gain is the primary detector; low-to-high catches a
+    # strong intraday pump that has already started retracing.
+    qualifying_gain = max(gain, range_gain)
+    if qualifying_gain < 10.0:
+        return out
+
+    out.update(detected=True, gain_24h=round(gain, 2),
+               range_gain_24h=round(range_gain, 2), peak_price=high_24h,
+               current_price=price,
+               peak_pullback=round((high_24h / price - 1.0) * 100.0, 2))
+
+    prev15 = d15.iloc[-2]
+    prev4 = d4.iloc[-2]
+    latest4 = d4.iloc[-1]
+    score = 0
+    reasons = []
+    # 15m exhaustion / reversal evidence.
+    body = float(current["body"])
+    upper = float(current["upper_wick"])
+    if upper >= max(body * 1.2, price * 0.0008):
+        score += 12; reasons.append("15m upper-wick rejection")
+    if float(current["close_position"]) <= 0.40:
+        score += 10; reasons.append("15m close in lower candle range")
+    if price < float(current["open"]):
+        score += 7; reasons.append("15m bearish candle")
+    if float(current["rsi"]) >= 68:
+        score += 6; reasons.append("15m RSI overbought")
+    if float(current["rsi"]) < float(prev15["rsi"]):
+        score += 8; reasons.append("15m RSI turning down")
+    if price < float(current["ema9"]) or float(current["ema9"]) < float(current["ema21"]):
+        score += 9; reasons.append("15m EMA/momentum weakening")
+    if pd.notna(current.get("volume_ratio")) and float(current["volume_ratio"]) >= 1.5 and price < float(current["open"]):
+        score += 8; reasons.append("high-volume bearish response")
+
+    # 4h context: prioritize a rally stalling near its recent high.
+    high4 = float(d4.iloc[-25:-1]["high"].max())
+    gap4 = max(0.0, (high4 / float(latest4["close"]) - 1.0) * 100.0)
+    if float(latest4["high"]) >= high4 * 0.997 or gap4 <= 2.0:
+        score += 10; reasons.append("4h near recent swing high")
+    if float(latest4["upper_wick"]) >= max(float(latest4["body"]), float(latest4["close"]) * 0.001):
+        score += 10; reasons.append("4h upper-wick rejection")
+    if float(latest4["rsi"]) < float(prev4["rsi"]):
+        score += 8; reasons.append("4h RSI rolling over")
+    if float(latest4["close"]) < float(latest4["ema9"]) or float(latest4["ema9"]) < float(latest4["ema21"]):
+        score += 8; reasons.append("4h momentum weakening")
+
+    # A meaningful pullback from the 24h high adds evidence, but isn't enough alone.
+    pullback = (high_24h / price - 1.0) * 100.0
+    if pullback >= 2.0:
+        score += 8; reasons.append("price retreating from 24h peak")
+    if pullback >= 4.0:
+        score += 5; reasons.append("material peak retracement")
+
+    # Entry trigger is the latest completed 15m candle low. 5m break/retest is
+    # checked separately and never changes this rule-based grade.
+    trigger = float(current["low"]) * 0.9995
+    stop = max(high_24h, float(current["high"])) * 1.001
+    risk = (stop / trigger - 1.0) * 100.0 if trigger > 0 else 999.0
+    target = trigger * (1.0 - TARGET_PCT / 100.0)
+    rr = TARGET_PCT / risk if risk > 0 else 0.0
+
+    if score >= 78 and pullback >= 1.0 and risk <= STOP_PCT and rr >= 1.5:
+        grade, status = "A+", "SPIKE PEAK ROLLOVER — 5m CONFIRMATION NEEDED"
+    elif score >= 66 and pullback >= 0.75 and risk <= STOP_PCT and rr >= 1.5:
+        grade, status = "A", "SPIKE EXHAUSTION — 5m CONFIRMATION NEEDED"
+    elif score >= 45:
+        grade, status = "B", "SPIKE WATCH — WAIT FOR REVERSAL"
+    else:
+        grade, status = "C", "SPIKE DETECTED — STILL TOO EARLY"
+
+    band = "20%+ MAJOR SPIKE" if qualifying_gain >= 20.0 else "10–19.9% SPIKE"
+    out.update(grade=grade, score=min(100, score), status=f"{band} | {status}",
+               trigger=trigger, stop=stop, target=target, risk=risk, rr=rr,
+               reasons="; ".join(reasons) if reasons else "No meaningful exhaustion evidence yet")
+    return out
+
 # ============================================================
 # LIVE 5m RETEST / ENTRY-TIMING CHECK (NO HISTORICAL SIMULATION)
 # ============================================================
@@ -956,7 +1067,7 @@ def show_summary(title, summary):
 # SIDEBAR
 # ============================================================
 
-st.sidebar.header("Top Hunter 3.4.1 settings")
+st.sidebar.header("Top Hunter 3.5 settings")
 historical_limit = st.sidebar.slider("Pairs for historical analysis", 10, 40, HISTORICAL_MARKET_LIMIT, 5)
 cost_pct = st.sidebar.number_input("Estimated round-trip cost (%)", min_value=0.0, max_value=1.0, value=0.10, step=0.01, format="%.2f")
 st.sidebar.caption("Estimated cost only. Actual BTCC fees, funding, slippage and execution costs may differ.")
@@ -970,7 +1081,7 @@ st.sidebar.write(f"Target: {TARGET_PCT:.1f}% | Maximum stop: {STOP_PCT:.1f}%")
 st.sidebar.write("**Entry discipline**")
 st.sidebar.write("A/A+ breakdowns require bearish 1h + 4h, clear downside room and volume/close quality. Topping A/A+ require a 15m rollover trigger plus 4h topping context. The 5m retest is displayed as extra live confirmation, not a grade gate.")
 st.sidebar.write("B = watch only. Grades are rule-based scores, not win probabilities.")
-run_scan = st.button("🚀 Run Top Hunter 3.4.1", type="primary", use_container_width=True)
+run_scan = st.button("🚀 Run Top Hunter 3.5", type="primary", use_container_width=True)
 
 
 # ============================================================
@@ -984,9 +1095,9 @@ if run_scan:
         if not markets:
             st.error("No matched BTCC contracts are currently available.")
             st.stop()
-        st.info(f"{len(markets)} matched contracts are available on OKX. Scanning 15m, 1h and 4h candles; 5m checks run only for detected candidates.")
+        st.info(f"{len(markets)} matched contracts are available on OKX. Scanning 15m, 1h and 4h candles; 5m checks run only for detected breakdown, topping or spike candidates.")
         progress=st.progress(0); status=st.empty()
-        breakdown_setups=[]; topping_setups=[]; scan_errors=[]; market_history=[]; live_5m_data_cache={}
+        breakdown_setups=[]; topping_setups=[]; spike_setups=[]; scan_errors=[]; market_history=[]; live_5m_data_cache={}
         training_trades=[]; validation_trades=[]; scanned_count=0
         historical_symbols={item["symbol"] for item in markets[:historical_limit]}
 
@@ -1054,6 +1165,24 @@ if run_scan:
                         "4h Score":top["s4"],"4h Resistance":top.get("resistance_4h"),"Distance to 4h High %":top.get("gap_4h"),
                         "Reasons":top["reasons"],"24h OKX Volume":market["volume"]})
 
+                spike=evaluate_spike_setup(raw_15m,raw_4h)
+                if spike["detected"]:
+                    if symbol not in live_5m_data_cache:
+                        live_5m_data_cache[symbol]=get_candles(symbol,"5m",limit=120)
+                    # Reuse the established live 5m break -> retest -> rejection
+                    # engine. It remains informational and does not alter grades.
+                    five=evaluate_live_5m_retest(live_5m_data_cache[symbol],spike["trigger"])
+                    spike_setups.append({
+                        "Pair":symbol,"Spike Tier":"20%+" if max(spike["gain_24h"],spike["range_gain_24h"])>=20 else "10–19.9%",
+                        "Grade":spike["grade"],"Score":spike["score"],"Status":spike["status"],
+                        "24h Close Change %":spike["gain_24h"],"24h Low-to-High %":spike["range_gain_24h"],
+                        "Peak Pullback %":spike["peak_pullback"],"Peak Price":spike["peak_price"],
+                        "Current Price":spike["current_price"],"Entry Trigger":spike["trigger"],
+                        "Stop":spike["stop"],"Target":spike["target"],"Risk %":spike["risk"],
+                        "Risk/Reward":spike["rr"],"5m Retest":five["status"],"5m Detail":five["detail"],
+                        "Reasons":spike["reasons"],"24h OKX Volume":market["volume"]
+                    })
+
                 if symbol in historical_symbols and is_early_signal(latest) and training_trades:
                     current=feature_record(latest,symbol)
                     match=historical_match(current,training_trades)
@@ -1063,7 +1192,7 @@ if run_scan:
                 scan_errors.append(f"{symbol}: {str(error)[:120]}")
             progress.progress((number+1)/len(markets)); time.sleep(0.05)
 
-        progress.progress(1.0); status.success("Top Hunter 3.4.1 scan complete.")
+        progress.progress(1.0); status.success("Top Hunter 3.5 scan complete.")
         st.subheader("BTCC pair coverage")
         cols=st.columns(4); cols[0].metric("BTCC pairs supplied",len(BTCC_CONTRACTS)); cols[1].metric("Live OKX matches",len(markets)); cols[2].metric("Successfully scanned",scanned_count); cols[3].metric("Unavailable / issues",len(unavailable)+len(scan_errors))
         if unavailable:
@@ -1100,6 +1229,36 @@ if run_scan:
                     st.write(f"**Evidence:** {item['Reasons']}")
         else: st.info("No qualifying 15m + 4h topping/rollover candidates found.")
 
+        st.subheader("🚀 Spike Hunter — 10%+ rallies / potential peaks")
+        if spike_setups:
+            spikedf=pd.DataFrame(spike_setups)
+            tier_order={"20%+":0,"10–19.9%":1}; grade_order={"A+":0,"A":1,"B":2,"C":3}
+            spikedf["_tier"]=spikedf["Spike Tier"].map(tier_order).fillna(5)
+            spikedf["_grade"]=spikedf["Grade"].map(grade_order).fillna(5)
+            spikedf=spikedf.sort_values(["_tier","_grade","Score","Peak Pullback %"],ascending=[True,True,False,False]).drop(columns=["_tier","_grade"])
+            spike_show=spikedf.copy()
+            for c in ["Peak Price","Current Price","Entry Trigger","Stop","Target"]:
+                spike_show[c]=spike_show[c].map(lambda x:f"{x:.8g}" if pd.notna(x) else "N/A")
+            for c in ["Score","24h Close Change %","24h Low-to-High %","Peak Pullback %","Risk %","Risk/Reward"]:
+                spike_show[c]=spike_show[c].map(lambda x:round(float(x),2) if pd.notna(x) else "N/A")
+            st.dataframe(spike_show,use_container_width=True,hide_index=True)
+            st.download_button("Download spike hunter CSV",spikedf.to_csv(index=False),file_name="top_hunter_35_spike_candidates.csv",mime="text/csv")
+            cols=st.columns(4)
+            cols[0].metric("20%+ spikes",sum(x["Spike Tier"]=="20%+" for x in spike_setups))
+            cols[1].metric("10–19.9% spikes",sum(x["Spike Tier"]=="10–19.9%" for x in spike_setups))
+            cols[2].metric("A / A+ peak candidates",sum(x["Grade"] in ["A","A+"] for x in spike_setups))
+            cols[3].metric("5m retest confirmed",sum(x["5m Retest"]=="5m RETEST CONFIRMED" for x in spike_setups))
+            for item in spikedf.head(12).to_dict("records"):
+                with st.expander(f"{item['Spike Tier']} | {item['Grade']} — {item['Pair']} — {item['Status']}"):
+                    cols=st.columns(3)
+                    cols[0].metric("24h close change",f"{item['24h Close Change %']:+.2f}%")
+                    cols[1].metric("Low-to-high range",f"{item['24h Low-to-High %']:.2f}%")
+                    cols[2].metric("Pullback from peak",f"{item['Peak Pullback %']:.2f}%")
+                    st.write(f"**5m live check:** {item['5m Retest']} — {item['5m Detail']}")
+                    st.write(f"**Evidence:** {item['Reasons']}")
+        else:
+            st.info("No coins currently meet the 10%+ 24h close-change or low-to-high spike threshold.")
+
         if market_history:
             st.subheader("Historical early-short comparison — original baseline")
             market_history.sort(key=lambda x:x["suitability"],reverse=True)
@@ -1111,13 +1270,13 @@ if run_scan:
         st.subheader("Original 15m baseline validation")
         validation=summarize_trades(validation_trades,cost_pct); show_summary("15m next-candle market-entry baseline",validation)
         if validation: st.caption("This is the original early-short baseline only; it does not validate the new topping detector.")
-        st.caption("Top Hunter 3.4.1 uses OKX public USDT perpetual data matched to the BTCC contract list. Breakdown and topping engines are separate. The live 5m check looks for break → retest → bearish rejection and is shown as extra entry-timing context; it does not change the 15m/4h grade. No 5m historical simulation is run. Scores are rule-based rankings, not win probabilities. Historical 15m baseline results do not validate the new topping detector. Paper-test and log signals before copy-trading; actual fees, funding, slippage and execution can materially change results.")
+        st.caption("Top Hunter 3.5 uses OKX public USDT perpetual data matched to the BTCC contract list. Breakdown and topping engines are separate. The live 5m check looks for break → retest → bearish rejection and is shown as extra entry-timing context; it does not change the 15m/4h grade. No 5m historical simulation is run. Scores are rule-based rankings, not win probabilities. Historical 15m baseline results do not validate the new topping detector. Paper-test and log signals before copy-trading; actual fees, funding, slippage and execution can materially change results.")
     except Exception as error:
         st.error(f"Scanner error: {str(error)}")
 else:
-    st.info("Press Run Top Hunter 3.4.1 to scan your BTCC-matched OKX pairs for 15m breakdowns, 15m + 4h topping setups and live 5m retest confirmation on candidates.")
+    st.info("Press Run Top Hunter 3.5 to scan your BTCC-matched OKX pairs for breakdowns, topping setups, 10%+ spikes and live 5m retest confirmation on candidates.")
     st.markdown("""
-    **Top Hunter 3.4.1 — Breakdown + Topping Hunter**
+    **Top Hunter 3.5 — Breakdown + Topping + Spike Hunter**
     - BTCC-matched OKX USDT perpetual contracts; no Binance or Bybit data
     - Existing 15m breakdown detector retained, with 1h/4h confirmation and downside-room filters
     - New combined 15m + 4h swing-high / exhaustion / rollover detector
@@ -1126,5 +1285,7 @@ else:
     - Live 5m break/retest/rejection check shown for detected candidates; does not gate grades
     - No 5m historical retest simulation or report
     - Original 15m historical baseline retained for context only
-    - CSV exports for breakdowns, topping candidates and historical comparisons
+    - Separate Spike Hunter: detects 10%+ 24h rallies; prioritizes 20%+ spikes and ranks peak/exhaustion evidence
+    - Spike candidates show 24h close change, low-to-high move, pullback from peak, risk levels and live 5m retest context
+    - CSV exports for breakdowns, topping candidates, spike candidates and historical comparisons
     """)
