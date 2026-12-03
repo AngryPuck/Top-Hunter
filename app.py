@@ -955,6 +955,14 @@ def update_paper_log(signals, current_prices, current_candles, current_history):
     df = _safe_read_csv(SIGNAL_LOG_FILE)
     if df.empty:
         df = pd.DataFrame(columns=["signal_id", "created_utc", "signal_bar_ts", "pair", "engine", "grade", "regime", "signal_price", "entry_low", "entry_high", "ideal_entry", "stop", "target", "5m_status", "paper_status", "paper_pnl_pct", "resolved_utc", "actual_status", "actual_pnl_pct", "notes"])
+    # Ensure text/status columns can safely receive strings after pandas reads an
+    # existing CSV and infers an overly narrow dtype (for example all-empty dates).
+    text_columns = ["signal_id", "created_utc", "pair", "engine", "grade", "regime",
+                    "5m_status", "paper_status", "resolved_utc", "actual_status", "notes"]
+    for column in text_columns:
+        if column not in df.columns:
+            df[column] = ""
+        df[column] = df[column].astype("object")
     # Replay completed 15m candles since each signal, so skipped scans do not lose outcomes.
     now = datetime.now(timezone.utc).isoformat()
     for idx, row in df.iterrows():
